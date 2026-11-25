@@ -1,8 +1,14 @@
-export type PageRoute = "setup" | "library";
+export type PageRoute = "setup" | "library" | "files";
+
+function pageHash(route: PageRoute): string {
+  return route === "setup" ? "#/" : `#/${route}`;
+}
 
 /** Hash routing keeps deep links working on static hosting without server rewrites. */
 export function pageRouteFromHash(hash: string): PageRoute {
-  return hash === "#/library" ? "library" : "setup";
+  if (hash === "#/library") return "library";
+  if (hash === "#/files") return "files";
+  return "setup";
 }
 
 export class PageRouter {
@@ -10,7 +16,7 @@ export class PageRouter {
 
   private readonly onHashChange = (): void => {
     if (this.navigationDisabled()) {
-      window.history.replaceState(window.history.state, "", this.route === "library" ? "#/library" : "#/");
+      window.history.replaceState(window.history.state, "", pageHash(this.route));
       return;
     }
     this.route = pageRouteFromHash(window.location.hash);
@@ -22,7 +28,7 @@ export class PageRouter {
 
   navigate(route: PageRoute): boolean {
     if (this.navigationDisabled()) return false;
-    window.history.pushState(window.history.state, "", route === "library" ? "#/library" : "#/");
+    window.history.pushState(window.history.state, "", pageHash(route));
     this.route = route;
     return true;
   }

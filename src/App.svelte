@@ -3,6 +3,7 @@
   import DeviceConnect from "./lib/DeviceConnect.svelte";
   import EmulatorSetup from "./lib/EmulatorSetup.svelte";
   import LibraryPage from "./lib/LibraryPage.svelte";
+  import DeviceFilesPage from "./lib/DeviceFilesPage.svelte";
   import Wordmark from "./lib/Wordmark.svelte";
   import { DeviceState } from "./lib/device-state.svelte";
   import { LibrarySettings } from "./lib/library-settings.svelte";
@@ -69,7 +70,7 @@
       </a>
     </div>
   </header>
-  <DeviceConnect {device} {settings} />
+  <DeviceConnect {device} {settings} route={router.route} />
   <div hidden={router.route !== "setup"}>
     <EmulatorSetup bind:this={emulatorSetup} {device} {settings} />
   </div>
@@ -77,6 +78,9 @@
     <div>
       <LibraryPage {device} {settings} onInstallSetup={installSetup} />
     </div>
+  {/if}
+  {#if router.route === "files"}
+    <DeviceFilesPage {device} {settings} />
   {/if}
 </main>
 

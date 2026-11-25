@@ -6,8 +6,9 @@
   import LibrarySetup from "./LibrarySetup.svelte";
   import type { LibrarySettings } from "./library-settings.svelte";
   import type { DeviceState } from "./device-state.svelte";
+  import type { PageRoute } from "./route.svelte";
 
-  let { device, settings }: { device: DeviceState; settings: LibrarySettings } = $props();
+  let { device, settings, route }: { device: DeviceState; settings: LibrarySettings; route: PageRoute } = $props();
 
   const initialHelpText =
     "Enable USB debugging on your Android device and connect it by USB. Authorize this computer when Android asks.";
@@ -65,6 +66,19 @@
     </h2>
     {#if device.connected}
       <div class="ml-auto flex shrink-0 items-center gap-2">
+        <a
+          href={device.pending !== undefined || device.setupRunning ? undefined : "#/files"}
+          aria-label="Device files"
+          title="Device files"
+          aria-current={route === "files" ? "page" : undefined}
+          aria-disabled={device.pending !== undefined || device.setupRunning || undefined}
+          tabindex={device.pending !== undefined || device.setupRunning ? -1 : undefined}
+          class="inline-flex size-9 items-center justify-center rounded-ui border border-zinc-300 text-zinc-500 transition hover:bg-zinc-100 aria-disabled:opacity-50 aria-[current=page]:bg-zinc-100 aria-[current=page]:text-zinc-900 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:aria-[current=page]:bg-zinc-800 dark:aria-[current=page]:text-zinc-50"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="size-4" aria-hidden="true">
+            <path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"></path>
+          </svg>
+        </a>
         <button
           type="button"
           id="library-settings-button"
