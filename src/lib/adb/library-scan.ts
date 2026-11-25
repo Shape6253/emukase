@@ -9,7 +9,9 @@ import type { LibraryFolderOptions } from "./workspace";
 import { queryMediaStorePreviewFiles, queryMediaStoreFiles, queryMediaStoreFolders, readMediaStoreFiles, readMediaStoreFolders } from "./media-store";
 
 /** Only the ROM preview is limited; support checks must inspect every file. */
-const MAX_LISTED_ROMS = 500;
+export const MAX_LISTED_ROMS = 500;
+// Leave room for the ADB shell service prefix on devices with a 4 KiB payload.
+const PREFERRED_COMMAND_BYTES = 3900;
 // PPSSPP keeps its memory-stick data inside the shared PSP tree. These are
 // emulator data, not ROMs; PSP/GAME remains available for homebrew.
 const PSP_DATA_DIRECTORIES = [
@@ -22,7 +24,7 @@ function romDataDirectories(platformId: string): readonly string[] {
   return platformId === "psp" ? PSP_DATA_DIRECTORIES : [];
 }
 
-function isRomEntry(platformId: string, relativePath: string): boolean {
+export function isRomEntry(platformId: string, relativePath: string): boolean {
   return relativePath !== ".nomedia" && !relativePath.endsWith("/.nomedia")
     && !romDataDirectories(platformId).some((directory) => relativePath.startsWith(`${directory}/`));
 }
@@ -51,13 +53,17 @@ export interface PlatformEmulatorStatus {
   corePath?: string;
 }
 
-export interface PlatformLibraryScan {
+export interface LibraryRomPreview {
+  androidUser: number;
+  roms: LibraryFileEntry[];
+  romFileCount: number;
+}
+
+export interface PlatformLibraryScan extends LibraryRomPreview {
   platform: LibrarySystem;
   workspaceFound: boolean;
   romDirectoryFound: boolean;
   supportDirectoryFound: boolean;
-  roms: LibraryFileEntry[];
-  romFileCount: number;
   /** MediaStore listings can lag filesystem edits when direct access is blocked. */
   romsFromIndex: boolean;
   requirements: LibraryRequirementStatus[];
@@ -187,6 +193,103 @@ function sortEntries(entries: LibraryFileEntry[]): LibraryFileEntry[] {
   return entries.sort((left, right) => left.relativePath < right.relativePath ? -1 : left.relativePath > right.relativePath ? 1 : 0);
 }
 
+function romPreview(entries: LibraryFileEntry[], preferredPaths: readonly string[]): LibraryFileEntry[] {
+  if (!preferredPaths.length) return entries.slice(0, MAX_LISTED_ROMS);
+  const byPath = new Map(entries.map((file) => [file.relativePath, file]));
+  const recent: LibraryFileEntry[] = [];
+  for (const path of preferredPaths) {
+    const entry = byPath.get(path);
+    if (entry) {
+      recent.push(entry);
+      byPath.delete(path);
+    }
+  }
+  return [...recent, ...byPath.values()].slice(0, MAX_LISTED_ROMS);
+}
+
+// Keep option-like text in a filename distinct from Android profile options.
+function quotedRomName(name: string): string {
+  return shellCommand(name).replaceAll("--", "-''-");
+}
+
+/** Match the spelling returned by the filesystem, even on case-insensitive storage. */
+async function findPreferredRoms(
+  device: DeviceTransport, directory: string, names: readonly string[], signal?: AbortSignal,
+): Promise<Set<string> | undefined> {
+  if (!names.length) return new Set();
+  // A slash cannot occur in a basename. Replace embedded newlines before
+  // converting find's NUL delimiters into grep's line delimiters.
+  const prefix = `set -o pipefail\ncd ${shellCommand(directory)} || exit 1\n`
+    + "exec 3>&2\n"
+    + "find . -maxdepth 1 -type f -exec sh -c 'printf \"%s\\0\" \"$@\"; printf . >&3' sh {} + 2>/dev/null | LC_ALL=C tr '\\n\\000' '/\\n' | (LC_ALL=C grep -Fx ";
+  const suffix = ' || [ "$?" -eq 1 ])'; // grep exits 1 for a successful search with zero matches.
+  const inline = prefix + names.map((name) => "-e ./" + quotedRomName(name)).join(" ") + suffix;
+  const encoder = new TextEncoder();
+  let patternFile: string | undefined;
+  try {
+    let command = inline;
+    if (encoder.encode(inline).length > PREFERRED_COMMAND_BYTES) {
+      patternFile = `/data/local/tmp/emukase-roms-${crypto.randomUUID()}`;
+      command = prefix + "-f " + shellCommand(patternFile) + suffix;
+      if (encoder.encode(command).length > PREFERRED_COMMAND_BYTES) return undefined;
+      const patterns = names.map((name) => "./" + name + "\n").join("");
+      await device.push(encoder.encode(patterns), patternFile, { signal });
+    }
+    const output = await device.shell(command);
+    return new Set(output.split("\n").filter((line) => line.startsWith("./")).map((line) => line.slice(2)));
+  } catch (error) {
+    checkAbort(signal);
+    if (error instanceof AndroidUserChangedError) throw error;
+    return undefined;
+  } finally {
+    if (patternFile) {
+      const cleanup = device.restorationDevice ?? device;
+      await cleanup.shell(shellCommand("rm", "-f", patternFile)).catch(() => {});
+    }
+  }
+}
+
+/** Fill a truncated preview using exact file lookups, independently of the count pass. */
+async function readPreferredRoms(
+  device: DeviceTransport, directory: string, found: ReadonlySet<string>, signal?: AbortSignal,
+): Promise<LibraryFileEntry[]> {
+  const entries: LibraryFileEntry[] = [];
+  // Bound the escaped command size in bytes, including multibyte names and quotes.
+  const encoder = new TextEncoder();
+  const prefix = `cd ${shellCommand(directory)} || exit 1\nstat -c '%f %s %n'`;
+  const suffix = " 2>/dev/null || :";
+  const baseBytes = encoder.encode(prefix + suffix).length;
+  const args = Array.from(found, (path) => " ./" + quotedRomName(path));
+  let start = 0;
+  while (start < args.length) {
+    let end = start;
+    let bytes = baseBytes;
+    do {
+      bytes += encoder.encode(args[end]).length;
+      if (end > start && bytes > PREFERRED_COMMAND_BYTES) break;
+      end++;
+    } while (end < args.length);
+    const batch = prefix + args.slice(start, end).join("") + suffix;
+    start = end;
+    if (encoder.encode(batch).length > PREFERRED_COMMAND_BYTES) continue;
+    let output: string;
+    try {
+      output = await device.shell(batch);
+    } catch (error) {
+      checkAbort(signal);
+      if (error instanceof AndroidUserChangedError) throw error;
+      break;
+    }
+    for (const line of output.split(/\r?\n/)) {
+      const match = /^([0-9a-fA-F]+) ([^\r\n]+)$/.exec(line);
+      if (!match || (parseInt(match[1], 16) & 0xf000) !== 0x8000) continue;
+      const entry = relativeEntry(match[2], ".");
+      if (entry && found.has(entry.relativePath)) entries.push(entry);
+    }
+  }
+  return entries;
+}
+
 function parseLibraryScanOutput(
   output: string,
   marker: string,
@@ -295,6 +398,7 @@ async function recoverMediaStoreDirectories(
   parsed: ParsedLibraryScan,
   directories: Record<ScanDirectory, string>,
   platform: LibrarySystem,
+  preferredPaths: readonly string[],
   signal?: AbortSignal,
 ): Promise<void> {
   const withinWorkspace = (path: string) => path === directories.workspace || path.startsWith(`${directories.workspace}/`);
@@ -329,7 +433,7 @@ async function recoverMediaStoreDirectories(
     parsed.romFileCount = files.length;
     parsed.romsFromIndex = true;
     const entries = sortEntries(files.map(({ path, bytes }) => ({ relativePath: path.slice(directories.roms.length + 1), bytes })));
-    parsed.roms = entries.slice(0, MAX_LISTED_ROMS);
+    parsed.roms = romPreview(entries, entries.length > MAX_LISTED_ROMS ? preferredPaths : []);
   }
   if (!parsed.supportDirectoryFound && confirmed.has(directories.support)) {
     const files = await queryMediaStoreFiles(device, user, directories.support, signal);
@@ -365,16 +469,18 @@ export async function scanPlatformLibrary(
   platformId: string,
   options: LibraryFolderOptions = {},
   signal?: AbortSignal,
+  recentUploads: readonly LibraryFileEntry[] = [],
 ): Promise<PlatformLibraryScan> {
   const platform = librarySystem(platformId);
   checkAbort(signal);
-  const user = await readAndroidUser(device, signal);
+  const user = device.androidUser ?? await readAndroidUser(device, signal);
   const scoped = userScopedDevice(device, user, signal);
   const primaryStorage = primaryStorageForUser(user);
   const workspace = workspacePaths(primaryStorage, options);
   const romDirectory = `${workspace.roms}/${platform.id}`;
   const directories = platform.cores.length ? coreDirectories(platform.emulatorPackages, primaryStorage) : [];
   const marker = `__emukase_scan_${crypto.randomUUID()}__`;
+  const preferredPaths = recentUploads.slice(0, MAX_LISTED_ROMS).map((file) => file.relativePath);
   const output = await scoped.shell(shellCommand("sh", "-c", scanScript({
     workspaceRoot: workspace.root,
     romDirectory,
@@ -386,6 +492,17 @@ export async function scanPlatformLibrary(
     managed: platform.emulator !== undefined,
   })));
   const parsed = parseLibraryScanOutput(output, marker, romDirectory, workspace.bios);
+  const observed = new Set([...parsed.previewPaths, ...parsed.roms.map((file) => file.relativePath)]);
+  if (preferredPaths.length && parsed.romFileCount > parsed.roms.length) {
+    const missing = parsed.romFileCount > observed.size ? preferredPaths.filter((path) =>
+      !observed.has(path) && path && !path.includes("/") && path !== ".nomedia" && scanPath(`/${path}`)) : [];
+    const found = await findPreferredRoms(scoped, romDirectory, missing, signal);
+    // A failed lookup cannot disprove a successful upload. A completed lookup can.
+    const retained = found ?? new Set(missing);
+    const uploads = recentUploads.filter((file) => observed.has(file.relativePath) || retained.has(file.relativePath));
+    const recent = found?.size ? await readPreferredRoms(scoped, romDirectory, found, signal) : [];
+    parsed.roms = romPreview([...uploads, ...parsed.roms, ...recent], preferredPaths);
+  }
   if (parsed.previewPaths.size && parsed.roms.length < Math.min(parsed.romFileCount, MAX_LISTED_ROMS)) {
     const listed = new Set(parsed.roms.map((file) => file.relativePath));
     const missing = [...parsed.previewPaths].filter((path) => !listed.has(path));
@@ -399,15 +516,16 @@ export async function scanPlatformLibrary(
       if (error instanceof AndroidUserChangedError || (!parsed.roms.length && !entries.length)) throw error;
     }
     if (entries.length) {
-      parsed.roms = sortEntries([...parsed.roms, ...entries]).slice(0, MAX_LISTED_ROMS);
+      parsed.roms = romPreview(sortEntries([...parsed.roms, ...entries]), preferredPaths);
     }
   }
   await recoverMediaStoreDirectories(scoped, user, parsed, {
     workspace: workspace.root, roms: romDirectory, support: workspace.bios,
-  }, platform, signal);
+  }, platform, preferredPaths, signal);
   await assertAndroidUser(scoped, user, signal);
   return {
     platform,
+    androidUser: user,
     workspaceFound: parsed.workspaceFound,
     romDirectoryFound: parsed.romDirectoryFound,
     supportDirectoryFound: parsed.supportDirectoryFound,

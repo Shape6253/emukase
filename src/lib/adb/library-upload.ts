@@ -36,6 +36,7 @@ export type RomUploadResult = LibraryUploadResult;
 type PreparedUploadOptions = Pick<LibraryUploadOptions, "signal" | "onProgress">;
 
 export interface PreparedRomUpload {
+  readonly androidUser: number;
   upload(file: File, options?: PreparedUploadOptions): Promise<RomUploadResult>;
 }
 
@@ -146,6 +147,7 @@ export async function preparePlatformRomUpload(
 ): Promise<PreparedRomUpload> {
   const context = await preparePlatformUpload(device, platformId, "roms", options);
   return {
+    androidUser: context.user,
     upload(file, transferOptions = {}) {
       const totalBytes = validateFiles([file]);
       return uploadPreparedFiles(context, [file], totalBytes, transferOptions);

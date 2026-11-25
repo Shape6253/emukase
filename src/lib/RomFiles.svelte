@@ -1,20 +1,22 @@
 <script lang="ts">
+  import { userScopedDevice } from "./adb/android-user";
   import { onDestroy } from "svelte";
   import { deletePlatformRom, renamePlatformRom, validateRomFilename } from "./adb/library-roms";
   import type { LibraryFileEntry } from "./adb/library-scan";
   import type { DeviceState } from "./device-state.svelte";
   import type { LibrarySettings } from "./library-settings.svelte";
 
-  let { device, settings, platformId, files, disabled, onComplete }: {
+  let { device, settings, platformId, androidUser, files, disabled, onComplete }: {
     device: DeviceState;
     settings: LibrarySettings;
     platformId: string;
+    androidUser: number;
     files: readonly LibraryFileEntry[];
     disabled: boolean;
     onComplete: (previousPath: string, renamedPath?: string) => void;
   } = $props();
 
-  let editor = $state<{ path: string; action: "rename" | "delete"; extension: string }>();
+  let editor = $state<{ androidUser: number; path: string; action: "rename" | "delete"; extension: string }>();
   let draft = $state("");
   let pending = $state(false);
   let message = $state("");
@@ -28,7 +30,7 @@
   const iconClass = "inline-flex size-7 shrink-0 items-center justify-center rounded-ui transition focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50";
 
   $effect(() => {
-    const source = [device.connection, platformId, settings.libraryFolder, settings.romsFolder];
+    const source = [device.connection, androidUser, platformId, settings.libraryFolder, settings.romsFolder];
     void source;
     editor = undefined;
     message = "";
@@ -48,7 +50,7 @@
     const name = path.slice(path.lastIndexOf("/") + 1);
     const dot = name.lastIndexOf(".");
     const extension = dot > 0 ? name.slice(dot) : "";
-    editor = { path, action, extension };
+    editor = { androidUser, path, action, extension };
     draft = extension ? name.slice(0, -extension.length) : name;
     message = "";
     errorMessage = "";
@@ -89,12 +91,13 @@
     let renamedPath: string | undefined;
     void connection.disconnected.then(() => abort.abort(new Error("The USB connection was disconnected.")));
     try {
+      const scoped = userScopedDevice(connection.transport, current.androidUser, abort.signal);
       const options = { folders: settings.folderOptions, signal: abort.signal };
       if (current.action === "rename") {
-        renamedPath = await renamePlatformRom(connection.transport, platformId, current.path, name, options);
+        renamedPath = await renamePlatformRom(scoped, platformId, current.path, name, options);
         message = `Renamed to ${name}.`;
       } else {
-        await deletePlatformRom(connection.transport, platformId, current.path, options);
+        await deletePlatformRom(scoped, platformId, current.path, options);
         message = `Deleted ${current.path}.`;
       }
       completed = true;

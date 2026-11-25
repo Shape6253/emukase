@@ -1,16 +1,18 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { preparePlatformRomUpload, type RomUploadProgress } from "./adb/library-upload";
+  import type { LibraryFileEntry } from "./adb/library-scan";
   import type { DeviceState } from "./device-state.svelte";
   import type { LibrarySettings } from "./library-settings.svelte";
 
-  let { device, settings, platformId, directory, disabled, onComplete }: {
+  let { device, settings, platformId, directory, disabled, onFileUploaded, onComplete }: {
     device: DeviceState;
     settings: LibrarySettings;
     platformId: string;
     directory: string;
     disabled: boolean;
-    onComplete: (uploaded: number) => void;
+    onFileUploaded: (user: number, file: LibraryFileEntry) => void;
+    onComplete: () => void;
   } = $props();
 
   let input: HTMLInputElement | undefined = $state();
@@ -29,15 +31,15 @@
   const userCancellation = new Error("ROM upload canceled.");
   let controller: AbortController | undefined;
   let destroyed = false;
+  const source = $derived([settings.libraryFolder, settings.romsFolder, settings.biosFolder, platformId].join("\n"));
   const unavailable = $derived((disabled && !uploading) || !device.connected || device.pending !== undefined || canceling || settings.foldersInvalid);
   const queuedCount = $derived(pendingFiles.length);
   const percent = $derived(progress ? Math.min(100, Math.floor(progress.transferredBytes / progress.totalBytes * 100)) : 0);
 
   $effect(() => {
     const connection = device.connection;
-    const folders = [settings.libraryFolder, settings.romsFolder, settings.biosFolder, platformId].join("\n");
     void connection;
-    void folders;
+    void source;
     message = "";
     errorMessage = "";
     return () => controller?.abort(new Error("The library source changed."));
@@ -51,6 +53,8 @@
     if (uploading) return;
     const uploadPlatformId = platformId;
     const folders = settings.folderOptions;
+    const uploadSource = source;
+    const isCurrentSource = (): boolean => !destroyed && device.connection === connection && source === uploadSource;
     const abort = new AbortController();
     controller = abort;
     const onAbort = (): void => {
@@ -90,6 +94,9 @@
           abort.signal.throwIfAborted();
           uploaded += result.uploaded;
           skipped += result.skipped;
+          if (result.uploaded && isCurrentSource()) {
+            onFileUploaded(prepared.androidUser, { relativePath: entry.file.name, bytes: entry.file.size });
+          }
         } catch (error) {
           if (abort.signal.aborted || transfer.controller.signal.reason !== userCancellation || !isUserCancellation(error)) throw error;
           canceled++;
@@ -115,7 +122,7 @@
       uploading = false;
       canceling = false;
       device.setupRunning = false;
-      if (!destroyed && device.connection === connection) onComplete(uploaded);
+      if (isCurrentSource()) onComplete();
     }
   }
 

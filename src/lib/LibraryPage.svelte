@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import UnlockSnackbar from "./UnlockSnackbar.svelte";
   import RomUpload from "./RomUpload.svelte";
   import RomFiles from "./RomFiles.svelte";
@@ -11,9 +12,12 @@
   import { supportsEmulatorConfiguration } from "./adb/emulator-configuration";
   import { librarySystem, MAIN_LIBRARY_PLATFORMS } from "./adb/library-systems";
   import { readAddedSystems, persistAddedSystems } from "./library-added-systems";
-  import { scanPlatformLibrary, type PlatformLibraryScan } from "./adb/library-scan";
+  import {
+    isRomEntry, scanPlatformLibrary, MAX_LISTED_ROMS,
+    type LibraryFileEntry, type LibraryRomPreview, type PlatformLibraryScan,
+  } from "./adb/library-scan";
   import { installedAndroidPackages } from "./adb/android-package";
-  import { readAndroidUser } from "./adb/android-user";
+  import { AndroidUserChangedError, readAndroidUser, userScopedDevice } from "./adb/android-user";
   import { installEmulatorViaObtainium, ObtainiumNotInstalledError } from "./adb/obtainium-install";
   import type { LibrarySettings } from "./library-settings.svelte";
   import type { DeviceState } from "./device-state.svelte";
@@ -27,11 +31,18 @@
   const buttonOutline = "inline-flex items-center rounded-ui border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900";
   const buttonSmall = "mt-2 inline-flex items-center rounded-ui border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900";
 
+  interface RomPreviewState extends LibraryRomPreview {
+    knownPaths: ReadonlySet<string>;
+    countBasis: "uploads" | "complete" | "partial";
+  }
+
   let selectedId = $state("");
   let addedIds = $state<string[]>([]);
   let configurationState = $state<EmulatorConfigurationState>();
   let configurationCacheRequest = $state(0);
   let scans = $state<Record<string, PlatformLibraryScan>>({});
+  const romPreviews = new SvelteMap<string, RomPreviewState>();
+  const recentUploads = new Map<string, readonly LibraryFileEntry[]>();
   let configurationApps = $state<Record<string, readonly string[]>>({});
   let scanning = $state(false);
   let installing = $state(false);
@@ -42,6 +53,7 @@
   let obtainiumMissing = $state(false);
   let jobAbort: AbortController | undefined;
   let scanTimer: ReturnType<typeof setTimeout> | undefined;
+  let libraryUser: number | undefined;
   let lastConnection: DeviceState["connection"];
   let lastRomsFolder: string | undefined;
   let lastLibraryFolder: string | undefined;
@@ -49,14 +61,20 @@
 
   const selected = $derived(selectedId ? librarySystem(selectedId) : undefined);
   const scan = $derived(Object.hasOwn(scans, selectedId) ? scans[selectedId] : undefined);
+  const romPreview = $derived(romPreviews.get(selectedId));
+  const romListing = $derived(romPreview ?? scan);
+  const romCountBasis = $derived(romPreview?.countBasis ?? (!scan ? "uploads"
+    : scan.romFileCount > scan.roms.length ? "partial" : "complete"));
+  const romCountPending = $derived(romPreview !== undefined &&
+    (romCountBasis === "partial" || romPreview.romFileCount > romPreview.roms.length));
   const configuredPackages = $derived(Object.hasOwn(configurationApps, selectedId) ? configurationApps[selectedId] : undefined);
   const installedPackages = $derived(configuredPackages ?? scan?.emulator.installed ?? []);
   const emulatorInstalled = $derived(configuredPackages !== undefined || scan ? installedPackages.length > 0 : undefined);
   const romsFolderLabel = $derived(settings.romsFolder || settings.defaultRomsFolder);
   const addedSystemsScope = $derived(JSON.stringify([device.connection?.serial ?? null, romsFolderLabel]));
   const romDirectoryLabel = $derived(selected ? `${romsFolderLabel}/${selected.id}` : "");
-  const missingLibrary = $derived(scan !== undefined && !scan.workspaceFound && !settings.romsFolder && !settings.biosFolder);
-  const listedRomBytes = $derived((scan?.roms ?? []).reduce((sum, file) => sum + file.bytes, 0));
+  const missingLibrary = $derived(!romPreview && scan !== undefined && !scan.workspaceFound && !settings.romsFolder && !settings.biosFolder);
+  const listedRomBytes = $derived((romListing?.roms ?? []).reduce((sum, file) => sum + file.bytes, 0));
   const actionDisabled = $derived(!device.connected || !device.connection || scanning || device.setupRunning || device.pending !== undefined);
   const installationDisabled = $derived(actionDisabled || !device.info || emulatorInstalled !== false);
 
@@ -70,9 +88,13 @@
     if (installing) return installMessage;
     if (scanning) return `Scanning ${selected.name}…`;
     const result = scan;
-    if (!result) return `Waiting to scan ${selected.name}.`;
+    if (!result) return romCountPending ? "The total ROM count will update after the next scan."
+      : romCountBasis === "uploads" && romPreview?.romFileCount ? "The total ROM count is unknown until the library is scanned."
+        : `Waiting to scan ${selected.name}.`;
     if (missingLibrary) return `The ${settings.libraryFolder} library folder was not found on this device.`;
-    const roms = `${result.romFileCount} ROM ${result.romFileCount === 1 ? "file" : "files"} in ${romDirectoryLabel}.`;
+    const romFileCount = romPreview?.romFileCount ?? result.romFileCount;
+    const roms = romCountPending ? "The total ROM count will update after the next scan."
+      : `${romFileCount} ROM ${romFileCount === 1 ? "file" : "files"} in ${romDirectoryLabel}.`;
     const app = !result.platform.emulator ? "Emulator setup isn’t managed for this system." : result.emulator.installed.length
       ? `${result.platform.emulator} installed.`
       : `${result.platform.emulator} not installed.`;
@@ -100,19 +122,35 @@
     lastLibraryFolder = libraryFolder;
     lastBiosFolder = biosFolder;
     cancelScan("The library source changed.");
-    scans = {};
-    configurationState = undefined;
-    configurationApps = {};
+    libraryUser = undefined;
+    clearProfileResults();
     errorMessage = "";
     const platformId = selectedId;
     if (connection && platformId) {
       if (connectionChanged) void runScan(platformId, true);
-      else scanTimer = setTimeout(() => {
-        scanTimer = undefined;
-        void runScan(platformId, true);
-      }, 300);
+      else {
+        // Do not start a ROM transfer while a scan is already scheduled.
+        scanning = true;
+        scanTimer = setTimeout(() => {
+          scanTimer = undefined;
+          void runScan(platformId, true);
+        }, 300);
+      }
     }
   });
+
+  function clearProfileResults(): void {
+    scans = {};
+    romPreviews.clear();
+    recentUploads.clear();
+    configurationState = undefined;
+    configurationApps = {};
+  }
+
+  function selectProfile(user: number): void {
+    if (libraryUser !== user) clearProfileResults();
+    libraryUser = user;
+  }
 
   function updateConfigurationState(state: EmulatorConfigurationState | undefined): void {
     configurationState = state;
@@ -149,11 +187,7 @@
 
   async function runScan(platformId: string, force = false): Promise<void> {
     cancelScan("Another library scan started.");
-    if (!force && Object.hasOwn(scans, platformId)) {
-      errorMessage = "";
-      requestConfigurationCache(platformId);
-      return;
-    }
+    const pending = untrack(() => romPreviews.get(platformId));
     const connection = device.connection;
     if (!connection) return;
     const controller = new AbortController();
@@ -161,25 +195,51 @@
     scanning = true;
     errorMessage = "";
     void connection.disconnected.then(() => controller.abort(new Error("The USB connection was disconnected.")));
+    let transport = connection.transport;
     try {
-      const files = await scanPlatformLibrary(connection.transport, platformId, settings.folderOptions, controller.signal);
+      const useCache = !force && !pending && Object.hasOwn(scans, platformId);
+      const user = !useCache && transport.androidUser !== undefined
+        ? transport.androidUser : await readAndroidUser(transport, controller.signal);
       if (device.connection !== connection || controller.signal.aborted) return;
+      selectProfile(user);
+      if (useCache && Object.hasOwn(scans, platformId)) {
+        requestConfigurationCache(platformId);
+        return;
+      }
+      const scope = uploadScope(user, platformId);
+      const uploads = recentUploads.get(scope);
+      if (transport.androidUser === undefined) transport = userScopedDevice(transport, user);
+      const files = await scanPlatformLibrary(transport, platformId, settings.folderOptions, controller.signal, uploads);
+      if (device.connection !== connection || controller.signal.aborted) return;
+      if (uploads && recentUploads.get(scope) === uploads && !files.romsFromIndex) {
+        const visible = new Set(files.roms.map((file) => file.relativePath));
+        recentUploads.set(scope, uploads.filter((file) => visible.has(file.relativePath)));
+      }
       scans = { ...scans, [platformId]: files };
+      if (romPreviews.get(platformId) === pending) romPreviews.delete(platformId);
       configurationApps = { ...configurationApps, [platformId]: files.emulator.installed };
       requestConfigurationCache(platformId);
     } catch (error) {
       if (device.connection !== connection || controller.signal.aborted) return;
       showError(error);
+      if (error instanceof AndroidUserChangedError) {
+        clearProfileResults();
+        return;
+      }
       if (supportsEmulatorConfiguration(platformId)) {
         try {
-          const user = await readAndroidUser(connection.transport, controller.signal);
-          const packages = await installedAndroidPackages(connection.transport, user, controller.signal);
+          const user = transport.androidUser ?? await readAndroidUser(transport, controller.signal);
+          const packages = await installedAndroidPackages(transport, user, controller.signal);
           if (device.connection !== connection || controller.signal.aborted) return;
+          selectProfile(user);
           const installed = librarySystem(platformId).emulatorPackages.filter((name) => packages.has(name));
           configurationApps = { ...configurationApps, [platformId]: installed };
           requestConfigurationCache(platformId);
-        } catch {
-          // Preserve the scan error if installation status cannot be read either.
+        } catch (statusError) {
+          if (device.connection === connection && !controller.signal.aborted && statusError instanceof AndroidUserChangedError) {
+            clearProfileResults();
+            showError(statusError);
+          }
         }
       }
     } finally {
@@ -199,29 +259,57 @@
     else cancelScan("No platform is selected.");
   }
 
-  function refreshFiles(): void {
-    if (selectedId) void runScan(selectedId, true);
+  function previewPaths(): Set<string> {
+    return new Set(romPreview?.knownPaths ?? scan?.roms.map((file) => file.relativePath));
   }
 
-  function onUploadComplete(uploaded: number): void {
-    if (uploaded > 0 && selectedId && !addedIds.includes(selectedId) && !MAIN_LIBRARY_PLATFORMS.some((platform) => platform.id === selectedId)) {
+  function uploadScope(user: number, platformId: string): string {
+    return JSON.stringify([user, romsFolderLabel, platformId]);
+  }
+
+  function prependRom(files: readonly LibraryFileEntry[], file: LibraryFileEntry): LibraryFileEntry[] {
+    return [file, ...files.filter((entry) => entry.relativePath !== file.relativePath)].slice(0, MAX_LISTED_ROMS);
+  }
+
+  function onRomUploaded(user: number, file: LibraryFileEntry): void {
+    selectProfile(user);
+    if (isRomEntry(selectedId, file.relativePath)) {
+      const knownPaths = previewPaths();
+      knownPaths.add(file.relativePath);
+      const scope = uploadScope(user, selectedId);
+      recentUploads.set(scope, prependRom(recentUploads.get(scope) ?? [], file));
+      romPreviews.set(selectedId, {
+        androidUser: user, roms: prependRom(romListing?.roms ?? [], file),
+        romFileCount: knownPaths.size, knownPaths, countBasis: romCountBasis,
+      });
+    }
+    if (!addedIds.includes(selectedId) && !MAIN_LIBRARY_PLATFORMS.some((platform) => platform.id === selectedId)) {
       addedIds = [...addedIds, selectedId];
       persistAddedSystems(addedSystemsScope, addedIds);
     }
-    refreshFiles();
+  }
+
+  function editRomEntries(files: readonly LibraryFileEntry[], previousPath: string, renamedPath?: string): LibraryFileEntry[] {
+    return files.flatMap((file) => {
+      if (file.relativePath === previousPath) return renamedPath ? [{ ...file, relativePath: renamedPath }] : [];
+      return file.relativePath === renamedPath ? [] : [file];
+    });
   }
 
   function onRomChanged(previousPath: string, renamedPath?: string): void {
-    const current = scan;
-    if (current) {
-      scans = { ...scans, [selectedId]: {
-        ...current,
-        roms: current.roms.flatMap((file) => file.relativePath !== previousPath ? [file]
-          : renamedPath ? [{ ...file, relativePath: renamedPath }] : []),
-        romFileCount: current.romFileCount - (renamedPath ? 0 : 1),
-      } };
+    if (romListing) {
+      const scope = uploadScope(romListing.androidUser, selectedId);
+      const uploads = recentUploads.get(scope);
+      if (uploads) recentUploads.set(scope, editRomEntries(uploads, previousPath, renamedPath));
+      const knownPaths = previewPaths();
+      knownPaths.delete(previousPath);
+      if (renamedPath) knownPaths.add(renamedPath);
+      romPreviews.set(selectedId, {
+        androidUser: romListing.androidUser, roms: editRomEntries(romListing.roms, previousPath, renamedPath),
+        romFileCount: knownPaths.size, knownPaths, countBasis: romCountBasis,
+      });
     }
-    refreshFiles();
+    refresh();
   }
 
   function refresh(): void {
@@ -286,16 +374,16 @@
     <h2 id="library-platform-title" class="text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
       Review your game library
     </h2>
-    {#if scan}
+    {#if romListing && (scan || romListing.romFileCount > 0)}
       <span class="inline-flex items-center rounded-ui bg-zinc-100 px-3 py-1 font-mono text-xs text-zinc-600 ring-1 ring-inset ring-zinc-500/20 dark:bg-zinc-900 dark:text-zinc-400">
-        {scan.romFileCount} ROM files
+        {#if romCountPending}
+          Showing {romListing.roms.length} ROM {romListing.roms.length === 1 ? "file" : "files"}
+        {:else}
+          {romListing.romFileCount} {romCountBasis === "uploads" ? "uploaded ROM" : "ROM"} {romListing.romFileCount === 1 ? "file" : "files"}
+        {/if}
       </span>
     {/if}
   </div>
-
-  {#snippet romUpload()}
-    <RomUpload {device} {settings} platformId={selectedId} directory={romDirectoryLabel} disabled={actionDisabled} onComplete={onUploadComplete} />
-  {/snippet}
 
   <LibrarySystemPicker {selectedId} {addedIds} romsFolder={romsFolderLabel} disabled={device.setupRunning || device.pending !== undefined} onSelect={selectPlatform}>
     {#snippet actions()}
@@ -314,10 +402,10 @@
     {/snippet}
   </LibrarySystemPicker>
 
-  {#if selected && (!scan || missingLibrary)}
+  {#if selected}
     <div class="mt-5">
       <h3 class="text-sm font-medium text-zinc-900 dark:text-zinc-50">ROM files for {selected.name}</h3>
-      {@render romUpload()}
+      <RomUpload {device} {settings} platformId={selectedId} directory={romDirectoryLabel} disabled={actionDisabled} onFileUploaded={onRomUploaded} onComplete={refresh} />
     </div>
   {/if}
 
@@ -328,26 +416,24 @@
       </p>
       <button type="button" onclick={openLibrarySettings} class={buttonSmall}>Open library settings</button>
     </div>
-  {:else if scan}
-    <div class="mt-5">
-      <h3 class="text-sm font-medium text-zinc-900 dark:text-zinc-50">ROM files for {scan.platform.name}</h3>
-      {@render romUpload()}
-      {#if !scan.romDirectoryFound}
+  {:else if romListing && (scan || romListing.roms.length)}
+    <div>
+      {#if !romPreview && !scan?.romDirectoryFound}
         <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
           This folder will be created when you upload ROM files.
         </p>
         <button type="button" id="library-open-settings" onclick={openLibrarySettings} class={buttonSmall}>Open library settings</button>
-      {:else if !scan.roms.length}
+      {:else if !romListing.roms.length}
         <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-          No games yet.
+          {romListing.romFileCount ? "File details are unavailable. Refresh to try again." : "No games yet."}
         </p>
       {:else}
         <p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-          {formatBytes(listedRomBytes)}{scan.romFileCount > scan.roms.length ? ` · showing the first ${scan.roms.length} files` : ""}
+          {formatBytes(listedRomBytes)}{!romCountPending && romListing.romFileCount > romListing.roms.length ? ` · showing ${romListing.roms.length} files` : ""}
         </p>
-        <RomFiles {device} {settings} platformId={selectedId} files={scan.roms} disabled={actionDisabled} onComplete={onRomChanged} />
+        <RomFiles {device} {settings} platformId={selectedId} androidUser={romListing.androidUser} files={romListing.roms} disabled={actionDisabled} onComplete={onRomChanged} />
       {/if}
-      {#if scan.romsFromIndex}
+      {#if scan?.romsFromIndex}
         <p class="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
           Recently added files may take a moment to appear.
         </p>
@@ -361,7 +447,7 @@
 
   {#if selected?.emulator && selected.requirements.length > 0 && ((scan && !missingLibrary) || supportsEmulatorConfiguration(selectedId))}
     {#key selectedId}
-      <EmulatorSupportFiles {device} {settings} platform={selected} scan={missingLibrary ? undefined : scan} configuration={configurationState} biosFolder={settings.biosFolder || settings.defaultBiosFolder} disabled={actionDisabled} onComplete={refreshFiles} onOpenSettings={openLibrarySettings} />
+      <EmulatorSupportFiles {device} {settings} platform={selected} scan={missingLibrary ? undefined : scan} configuration={configurationState} biosFolder={settings.biosFolder || settings.defaultBiosFolder} disabled={actionDisabled} onComplete={refresh} onOpenSettings={openLibrarySettings} />
     {/key}
   {/if}
 
@@ -370,7 +456,7 @@
   {/if}
 
   {#if supportsEmulatorConfiguration(selectedId)}
-    <EmulatorConfiguration {device} {settings} platformId={selectedId} disabled={actionDisabled} appInstalled={emulatorInstalled} cacheRequest={configurationCacheRequest} onStateChange={updateConfigurationState} onComplete={refreshFiles} />
+    <EmulatorConfiguration {device} {settings} platformId={selectedId} disabled={actionDisabled} appInstalled={emulatorInstalled} cacheRequest={configurationCacheRequest} onStateChange={updateConfigurationState} onComplete={refresh} />
   {/if}
 
   <div id="library-scan-status" role="status" aria-live="polite" class={scan && !missingLibrary && !scanning && !installing ? "sr-only" : "mt-4 text-sm text-zinc-600 dark:text-zinc-400"}>
