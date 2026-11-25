@@ -1,6 +1,6 @@
 import { shellCommand } from "./transport";
 import type { DeviceTransport } from "./transport";
-import { androidUserShell, assertAndroidUser, primaryStorageForUser, userScopedDevice } from "./android-user";
+import { AndroidUserChangedError, androidUserShell, assertAndroidUser, primaryStorageForUser, userScopedDevice } from "./android-user";
 import { readAndroidSdk } from "./android-version";
 import { recoveryDevice } from "./dex-helper";
 import { assertMediaRecordId } from "./media-store-validation";
@@ -207,6 +207,47 @@ export async function queryMediaStoreFiles(device: DeviceTransport, user: number
   return queryFiles(device, user, directory, where, signal);
 }
 
+/** Recover sizes for files observed by find but omitted by the bulk stat. */
+export async function* queryMediaStorePreviewFiles(
+  device: DeviceTransport, user: number, directory: string, relativePaths: readonly string[], signal?: AbortSignal,
+): AsyncGenerator<MediaStoreFile[]> {
+  folderPath(directory, user);
+  const paths = new Set(relativePaths.map((path) => `${directory}/${path}`));
+  const encoder = new TextEncoder();
+  let terms: string[] = [];
+  let bytes = 0;
+  let batchError: unknown;
+  async function readBatch(): Promise<MediaStoreFile[]> {
+    try {
+      const files = await queryFiles(device, user, directory,
+        `_data IN (${terms.join(",")}) AND _size IS NOT NULL AND (format IS NULL OR format != ${DIRECTORY_FORMAT})`, signal);
+      return files.filter((file) => paths.has(file.path));
+    } catch (error) {
+      checkAbort(signal);
+      if (error instanceof AndroidUserChangedError) throw error;
+      batchError = error;
+      return [];
+    }
+  }
+  for (const path of paths) {
+    // Keep slash-prefixed aliases and literal "--user" in filenames separate
+    // from shell options. SQLite concatenates the quoted pieces to the exact path.
+    const term = path.split(/(?<=\/)|(?<=-)(?=-)/).map(sqlString).join("||");
+    // contentCommand quotes the SQL argument and then the enclosing shell script.
+    const length = encoder.encode(shellCommand(shellCommand(term))).length + 1;
+    if (length > 3000) continue;
+    if (bytes + length > 3000) {
+      yield await readBatch();
+      terms = [];
+      bytes = 0;
+    }
+    terms.push(term);
+    bytes += length;
+  }
+  if (terms.length) yield await readBatch();
+  if (batchError !== undefined) throw batchError;
+}
+
 /** Look up one file without depending on unrelated files or their provider metadata. */
 export async function queryMediaStoreFile(device: DeviceTransport, user: number, path: string, signal?: AbortSignal): Promise<MediaStoreFile | undefined> {
   const directory = path.slice(0, path.lastIndexOf("/"));
@@ -232,7 +273,7 @@ async function queryFiles(device: DeviceTransport, user: number, directory: stri
   const paths = new Set<string>();
   const ids = new Set<string>();
   for (const line of clean.split(/\r?\n/)) {
-    const match = /^Row: (\d+) _id=([1-9]\d{0,18}), _data=(.+), _size=(\d+)$/.exec(line);
+    const match = /^Row: (\d+) _id=([1-9]\d{0,18}), _data=([^\r\n]+), _size=(\d+)$/.exec(line);
     if (!match || Number(match[1]) !== files.length) {
       throw new Error(`MediaStore file query failed or returned an invalid response.\n${clean.slice(0, 1024)}`);
     }

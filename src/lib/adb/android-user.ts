@@ -3,6 +3,12 @@ import { checkAbort } from "./setup-events";
 
 const scopedDevices = new WeakMap<DeviceTransport, { device: DeviceTransport; user: number; signal?: AbortSignal }>();
 
+export class AndroidUserChangedError extends Error {
+  constructor() {
+    super("Android user changed during setup. Reconnect to the selected profile.");
+  }
+}
+
 export function primaryStorageForUser(user: number): string {
   if (!Number.isSafeInteger(user) || user < 0) throw new Error("Invalid Android user ID.");
   return `/storage/emulated/${user}`;
@@ -35,7 +41,7 @@ export async function readAndroidUser(device: DeviceTransport, signal?: AbortSig
   }
   const user = Number(output);
   if (device.androidUser !== undefined && device.androidUser !== user) {
-    throw new Error("Android user changed during setup. Reconnect to the selected profile.");
+    throw new AndroidUserChangedError();
   }
   return user;
 }
@@ -43,7 +49,7 @@ export async function readAndroidUser(device: DeviceTransport, signal?: AbortSig
 export async function assertAndroidUser(device: DeviceTransport, user: number, signal?: AbortSignal): Promise<void> {
   primaryStorageForUser(user);
   if ((await readAndroidUser(device, signal)) !== user) {
-    throw new Error("Android user changed during setup. Reconnect to the selected profile.");
+    throw new AndroidUserChangedError();
   }
 }
 

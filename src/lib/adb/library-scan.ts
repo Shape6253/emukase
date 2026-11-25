@@ -1,15 +1,15 @@
 import { coreFilenameForId } from "./catalog";
 import { shellCommand, type DeviceTransport } from "./transport";
 import { checkAbort } from "./setup-events";
-import { assertAndroidUser, primaryStorageForUser, readAndroidUser, userScopedDevice } from "./android-user";
+import { AndroidUserChangedError, assertAndroidUser, primaryStorageForUser, readAndroidUser, userScopedDevice } from "./android-user";
 import type { LibrarySupportRequirement } from "./library-catalog";
 import { librarySystem, type LibrarySystem } from "./library-systems";
 import { workspacePaths } from "./workspace";
 import type { LibraryFolderOptions } from "./workspace";
-import { queryMediaStoreFiles, queryMediaStoreFolders, readMediaStoreFiles, readMediaStoreFolders } from "./media-store";
+import { queryMediaStorePreviewFiles, queryMediaStoreFiles, queryMediaStoreFolders, readMediaStoreFiles, readMediaStoreFolders } from "./media-store";
 
 /** Only the ROM preview is limited; support checks must inspect every file. */
-const MAX_LISTED_FILES = 500;
+const MAX_LISTED_ROMS = 500;
 // PPSSPP keeps its memory-stick data inside the shared PSP tree. These are
 // emulator data, not ROMs; PSP/GAME remains available for homebrew.
 const PSP_DATA_DIRECTORIES = [
@@ -75,49 +75,40 @@ interface ParsedLibraryScan {
   installedPackages: string[];
   coreFiles: string[];
   unavailableDirectories: ScanDirectory[];
-}
-
-function fileListingCommand(directory: string): string {
-  // `stat -c` exists on every Android release the setup flow supports (API 24+).
-  return `${shellCommand("find", directory, "-type", "f", "-exec", "stat", "-c", "%s %n", "{}", "+")} 2>/dev/null`;
-}
-
-function missingDirectoryLines(label: ScanDirectory, directory: string): string[] {
-  return [
-    // test -d alone returns false for both ENOENT and EACCES. Preserve that distinction.
-    `if reason=$( ${shellCommand("stat", "-c", "%F", directory)} 2>&1 ); then`,
-    `printf '${label}-unavailable\\n'`,
-    "else",
-    `case "$reason" in *'No such file or directory'*) printf '${label}-missing\\n' ;; *) printf '${label}-unavailable\\n' ;; esac`,
-    "fi",
-  ];
+  previewPaths: Set<string>;
 }
 
 function listingSection(label: "roms" | "support", directory: string, platformId: string): string[] {
-  // Consume the whole stream so find/stat failures cannot become an empty or
-  // partial successful scan. Limit only the ROM preview, not its count.
+  // pipefail preserves traversal errors. Only the ROM preview is capped.
+  const excluded = ["*/.nomedia", ...romDataDirectories(platformId).map((path) => `"$dir"/${shellCommand(path + "/")}*`)];
   const preview = [
-    "(count=0; set --; while IFS= read -r -d '' entry; do",
-    `case "$entry" in ${["*/.nomedia", ...romDataDirectories(platformId).map((path) => `${shellCommand(`${directory}/${path}/`)}*`)].join(" | ")}) continue ;; esac`,
+    "(count=0; set --",
+    "while IFS= read -r -d '' entry; do",
+    `case "$entry" in (${excluded.join(" | ")}) continue ;; esac`,
     "count=$((count + 1))",
-    `if [ "$count" -le ${MAX_LISTED_FILES} ]; then set -- "$@" "$entry"; fi`,
+    // stdout is buffered until find succeeds. Report progress on stderr for WebADB.
+    'if [ "$((count % 1024))" -eq 0 ]; then printf "." >&2; fi',
+    `if [ "$count" -le ${MAX_LISTED_ROMS} ]; then set -- "$@" "$entry"; fi`,
     "done",
-    `if [ "$#" -gt 0 ]; then ${shellCommand("stat", "-c", "%s %n")} "$@" 2>/dev/null || exit 1; fi`,
+    `if [ "$#" -gt 0 ]; then ${shellCommand("stat", "-c", "%s %n")} "$@" 2>/dev/null || {
+      for path do case "$path" in (*[[:cntrl:]]*) continue ;; esac; printf 'rom-preview-path %s\\n' "$path"; done
+    }; fi`,
     "printf 'roms-count %s\\n' \"$count\")",
   ].join("\n");
   const listing = label === "roms"
-    ? `${shellCommand("find", directory, "-type", "f", "-print0")} 2>/dev/null | ${preview}`
-    : fileListingCommand(directory);
+    ? `find "$dir" -type f -print0 2>/dev/null | ${preview}`
+    : 'find "$dir" -type f -exec stat -c "%s %n" {} + 2>/dev/null';
   return [
-    `if ${shellCommand("test", "-d", directory)}; then`,
-    `if ${shellCommand("test", "-r", directory)} && ${shellCommand("test", "-x", directory)} && entries=$( ${listing} ); then`,
+    `dir=${shellCommand(directory)}`,
+    'if [ -d "$dir" ]; then',
+    `if [ -r "$dir" ] && [ -x "$dir" ] && entries=$( ${listing} ); then`,
     `printf '${label}\\n'`,
     `if [ -n "$entries" ]; then printf '%s\\n' "$entries"; fi`,
     "else",
     `printf '${label}-unavailable\\n'`,
     "fi",
     "else",
-    ...missingDirectoryLines(label, directory),
+    `directory_status ${label} "$dir"`,
     "fi",
   ];
 }
@@ -131,14 +122,14 @@ function coreDirectories(packages: readonly string[], primaryStorage: string): s
 }
 
 function coreCheckLines(directories: readonly string[], files: readonly string[]): string[] {
-  const lines: string[] = [];
-  for (const directory of directories) {
-    for (const file of files) {
-      const path = `${directory}/${file}`;
-      lines.push(`if ${shellCommand("test", "-f", path)}; then printf 'core-found %s\\n' ${shellCommand(path)}; fi`);
-    }
-  }
-  return lines;
+  if (!files.length || !directories.length) return [];
+  return [
+    `for dir in ${shellCommand(...directories)}; do`,
+    `for file in ${shellCommand(...files)}; do`,
+    'if [ -f "$dir/$file" ]; then printf "core-found %s\\n" "$dir/$file"; fi',
+    "done",
+    "done",
+  ];
 }
 
 function scanScript(options: {
@@ -154,9 +145,15 @@ function scanScript(options: {
   return [
     "set -eu",
     "set -o pipefail",
+    // test -d returns false for both ENOENT and EACCES.
+    "directory_status() {",
+    'if reason=$(stat -c %F "$2" 2>&1); then echo "$1-unavailable"; else',
+    'case "$reason" in (*"No such file or directory"*) echo "$1-missing" ;; (*) echo "$1-unavailable" ;; esac',
+    "fi",
+    "}",
     `printf '%s\\n' ${shellCommand(options.marker)}`,
     `if ${shellCommand("test", "-d", options.workspaceRoot)}; then printf 'workspace\\n'; else`,
-    ...missingDirectoryLines("workspace", options.workspaceRoot),
+    `directory_status workspace ${shellCommand(options.workspaceRoot)}`,
     "fi",
     ...listingSection("roms", options.romDirectory, options.platformId),
     ...(options.managed ? listingSection("support", options.supportDirectory, options.platformId) : ["printf 'support-missing\\n'"]),
@@ -169,14 +166,14 @@ function scanScript(options: {
 }
 
 function relativeEntry(line: string, directory: string): LibraryFileEntry | undefined {
-  const entry = /^(\d+) (.+)$/.exec(line);
+  const entry = /^(\d+) ([^\r\n]+)$/.exec(line);
   if (!entry) return undefined;
   const bytes = Number(entry[1]);
   if (!Number.isSafeInteger(bytes)) return undefined;
   const path = entry[2];
-  if (!path || !scanPath(path) || !path.startsWith(`${directory}/`)) return undefined;
+  if (!path || !path.startsWith(`${directory}/`)) return undefined;
   const relativePath = path.slice(directory.length + 1);
-  if (!relativePath) return undefined;
+  if (!relativePath || !scanPath(`/${relativePath}`)) return undefined;
   return { relativePath, bytes };
 }
 
@@ -211,6 +208,7 @@ function parseLibraryScanOutput(
     installedPackages: [],
     coreFiles: [],
     unavailableDirectories: [],
+    previewPaths: new Set(),
   };
   let section: "roms" | "support" | undefined;
   let workspaceSeen = false;
@@ -248,6 +246,13 @@ function parseLibraryScanOutput(
     if (line === "core-check") {
       coreSeen = true;
       section = undefined;
+      continue;
+    }
+    if (section === "roms" && line.startsWith("rom-preview-path ")) {
+      const path = line.slice("rom-preview-path ".length);
+      if (scanPath(path) && path.startsWith(romDirectory + "/")) {
+        result.previewPaths.add(path.slice(romDirectory.length + 1));
+      }
       continue;
     }
     const count = /^roms-count\s+(\d+)$/.exec(line);
@@ -323,7 +328,8 @@ async function recoverMediaStoreDirectories(
     parsed.romDirectoryFound = true;
     parsed.romFileCount = files.length;
     parsed.romsFromIndex = true;
-    parsed.roms = sortEntries(files.map(({ path, bytes }) => ({ relativePath: path.slice(directories.roms.length + 1), bytes }))).slice(0, MAX_LISTED_FILES);
+    const entries = sortEntries(files.map(({ path, bytes }) => ({ relativePath: path.slice(directories.roms.length + 1), bytes })));
+    parsed.roms = entries.slice(0, MAX_LISTED_ROMS);
   }
   if (!parsed.supportDirectoryFound && confirmed.has(directories.support)) {
     const files = await queryMediaStoreFiles(device, user, directories.support, signal);
@@ -380,6 +386,22 @@ export async function scanPlatformLibrary(
     managed: platform.emulator !== undefined,
   })));
   const parsed = parseLibraryScanOutput(output, marker, romDirectory, workspace.bios);
+  if (parsed.previewPaths.size && parsed.roms.length < Math.min(parsed.romFileCount, MAX_LISTED_ROMS)) {
+    const listed = new Set(parsed.roms.map((file) => file.relativePath));
+    const missing = [...parsed.previewPaths].filter((path) => !listed.has(path));
+    const entries: LibraryFileEntry[] = [];
+    try {
+      for await (const batch of queryMediaStorePreviewFiles(scoped, user, romDirectory, missing, signal)) {
+        for (const file of batch) entries.push({ relativePath: file.path.slice(romDirectory.length + 1), bytes: file.bytes });
+      }
+    } catch (error) {
+      checkAbort(signal);
+      if (error instanceof AndroidUserChangedError || (!parsed.roms.length && !entries.length)) throw error;
+    }
+    if (entries.length) {
+      parsed.roms = sortEntries([...parsed.roms, ...entries]).slice(0, MAX_LISTED_ROMS);
+    }
+  }
   await recoverMediaStoreDirectories(scoped, user, parsed, {
     workspace: workspace.root, roms: romDirectory, support: workspace.bios,
   }, platform, signal);
