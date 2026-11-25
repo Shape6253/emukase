@@ -1,4 +1,4 @@
-import { shellCommand, type DeviceTransport } from "./transport";
+import { shellCommand, shellLiteral, type DeviceTransport } from "./transport";
 import { checkAbort } from "./setup-events";
 
 const scopedDevices = new WeakMap<DeviceTransport, { device: DeviceTransport; user: number; signal?: AbortSignal }>();
@@ -22,6 +22,15 @@ export function assertAndroidUserPaths(value: string, user: number): void {
     if (Number(match[1]) !== user) throw new Error("Path targets another Android user's storage.");
   }
   if (user !== 0 && /\/(?:sdcard|storage\/self\/primary|data\/data)(?=\/|[^\w]|$)/.test(value)) {
+    throw new Error("Path uses an ambiguous Android profile alias.");
+  }
+}
+
+function assertAndroidPathRoot(path: string, user: number): void {
+  const root = path.replace(/\/{2,}/g, "/");
+  const profile = /^\/(?:storage\/emulated|data\/user(?:_de)?)\/(\d+)(?=\/|$)/.exec(root)?.[1];
+  if (profile !== undefined && Number(profile) !== user) throw new Error("Path targets another Android user's storage.");
+  if (user !== 0 && /^\/(?:sdcard|storage\/self\/primary|data\/data)(?=\/|$)/.test(root)) {
     throw new Error("Path uses an ambiguous Android profile alias.");
   }
 }
@@ -71,6 +80,29 @@ function assertShellUser(command: string, user: number): void {
   for (const match of argumentsText.matchAll(/--user['"]*(?:\s+|=)['"]*([^\s'";]+)/g)) {
     if (match[1] !== String(user)) throw new Error("Shell operation targets another Android user.");
   }
+}
+
+async function scopedShell(device: DeviceTransport, user: number, signal: AbortSignal | undefined, command: string, args = ""): Promise<string> {
+  assertShellUser(command, user);
+  await assertAndroidUser(device, user, signal);
+  const output = await device.shell(command + args);
+  checkAbort(signal);
+  return output;
+}
+
+/** Append validated absolute paths or single filename components to a scoped command. */
+export async function androidUserShellWithPaths(device: DeviceTransport, command: string, ...paths: string[]): Promise<string> {
+  const binding = scopedDevices.get(device);
+  if (!binding) throw new Error("Android shell requires a selected profile.");
+  for (const path of paths) {
+    if (!path || path.includes("\0") || path.split("/").some((part) => part === "." || part === "..")
+      || !path.startsWith("/") && path.includes("/")) {
+      throw new Error("Unsafe Android shell path.");
+    }
+    assertAndroidPathRoot(path, binding.user);
+  }
+  const args = paths.map((path) => ` ${shellLiteral(path)}`).join("");
+  return scopedShell(binding.device, binding.user, binding.signal, command, args);
 }
 
 /** Check the active user in the same shell as the given commands. The script
@@ -158,17 +190,13 @@ export function userScopedDevice(device: DeviceTransport, user: number, signal?:
   const scoped: DeviceTransport = {
     androidUser: user,
     restorationDevice: device.restorationDevice ?? device,
-    async shell(command) {
-      assertShellUser(command, user);
-      await assertAndroidUser(transport, user, scopedSignal);
-      const output = await transport.shell(command);
-      checkAbort(scopedSignal);
-      return output;
+    shell(command) {
+      return scopedShell(transport, user, scopedSignal, command);
     },
     async push(data, path, options) {
       if (path.split("/").some((part) => part === "." || part === "..") || path.includes("\0"))
         throw new Error("Unsafe Android file transfer path.");
-      assertAndroidUserPaths(path, user);
+      assertAndroidPathRoot(path, user);
       const signal = scopedSignal && options?.signal ? AbortSignal.any([scopedSignal, options.signal]) : scopedSignal ?? options?.signal;
       await assertAndroidUser(transport, user, signal);
       await transport.push(data, path, { ...options, signal });

@@ -22,6 +22,15 @@ export function shellCommand(...args: string[]): string {
   return args.map((arg) => `'${arg.replaceAll("'", "'\"'\"'")}'`).join(" ");
 }
 
+/** Encode literal data so option-like text stays distinct from profile flags. */
+export function shellLiteral(value: string): string {
+  const singleQuoted = shellCommand(value).replace(/-(?=-)/g, "-''");
+  if (!value.includes("'")) return singleQuoted;
+  // Apostrophes can otherwise inflate long paths past the ADB service limit.
+  const doubleQuoted = `"${value.replace(/[\\$`"]/g, "\\$&").replace(/-(?=-)/g, '-""')}"`;
+  return singleQuoted.length <= doubleQuoted.length ? singleQuoted : doubleQuoted;
+}
+
 export function checkActivityStart(output: string): void {
   // `am start` can report an error while returning exit code 0.
   if (/Error:|Exception|Permission Denial|Status:\s*(?!ok\b)\S+/i.test(output)) {

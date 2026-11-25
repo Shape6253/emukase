@@ -1,5 +1,5 @@
 import { coreFilenameForId } from "./catalog";
-import { shellCommand, type DeviceTransport } from "./transport";
+import { shellCommand, shellLiteral, type DeviceTransport } from "./transport";
 import { checkAbort } from "./setup-events";
 import { AndroidUserChangedError, assertAndroidUser, primaryStorageForUser, readAndroidUser, userScopedDevice } from "./android-user";
 import type { LibrarySupportRequirement } from "./library-catalog";
@@ -207,11 +207,6 @@ function romPreview(entries: LibraryFileEntry[], preferredPaths: readonly string
   return [...recent, ...byPath.values()].slice(0, MAX_LISTED_ROMS);
 }
 
-// Keep option-like text in a filename distinct from Android profile options.
-function quotedRomName(name: string): string {
-  return shellCommand(name).replaceAll("--", "-''-");
-}
-
 /** Match the spelling returned by the filesystem, even on case-insensitive storage. */
 async function findPreferredRoms(
   device: DeviceTransport, directory: string, names: readonly string[], signal?: AbortSignal,
@@ -223,7 +218,7 @@ async function findPreferredRoms(
     + "exec 3>&2\n"
     + "find . -maxdepth 1 -type f -exec sh -c 'printf \"%s\\0\" \"$@\"; printf . >&3' sh {} + 2>/dev/null | LC_ALL=C tr '\\n\\000' '/\\n' | (LC_ALL=C grep -Fx ";
   const suffix = ' || [ "$?" -eq 1 ])'; // grep exits 1 for a successful search with zero matches.
-  const inline = prefix + names.map((name) => "-e ./" + quotedRomName(name)).join(" ") + suffix;
+  const inline = prefix + names.map((name) => "-e ./" + shellLiteral(name)).join(" ") + suffix;
   const encoder = new TextEncoder();
   let patternFile: string | undefined;
   try {
@@ -259,7 +254,7 @@ async function readPreferredRoms(
   const prefix = `cd ${shellCommand(directory)} || exit 1\nstat -c '%f %s %n'`;
   const suffix = " 2>/dev/null || :";
   const baseBytes = encoder.encode(prefix + suffix).length;
-  const args = Array.from(found, (path) => " ./" + quotedRomName(path));
+  const args = Array.from(found, (path) => " ./" + shellLiteral(path));
   let start = 0;
   while (start < args.length) {
     let end = start;

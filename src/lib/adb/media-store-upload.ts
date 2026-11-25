@@ -1,7 +1,7 @@
-import { assertAndroidUser, primaryStorageForUser } from "./android-user";
-import { cleanQueryOutput, contentCommand } from "./media-store";
+import { assertAndroidUser } from "./android-user";
+import { cleanQueryOutput, contentCommand, mediaStorePathLiteral } from "./media-store";
 import type { DeviceTransport, FileTransferOptions } from "./transport";
-import { normalizeStorageFolder } from "./workspace";
+import { sharedStorageRelativeDirectory } from "./device-storage";
 import { uploadThroughMediaStoreProvider } from "./media-store-provider-upload";
 
 const FILES_URI = "content://media/external/file?includePending=1";
@@ -58,11 +58,7 @@ export async function uploadMediaStoreFile(
 async function writePendingFile(
   device: DeviceTransport, user: number, directory: string, file: File, temporaryName: string, options: MediaStoreUploadOptions,
 ): Promise<void> {
-  const storage = primaryStorageForUser(user);
-  const relative = directory.slice(storage.length + 1);
-  if (!directory.startsWith(`${storage}/`) || normalizeStorageFolder(relative) !== relative) {
-    throw new Error("ROM uploads require a folder in the selected Android profile's internal storage.");
-  }
+  const relative = sharedStorageRelativeDirectory(directory, user);
   const temporaryWhere = `_display_name='${temporaryName}'`;
   let record: UploadRecord | undefined;
   let previous: UploadRecord | undefined;
@@ -160,10 +156,8 @@ export async function recoverMediaStoreUploads(
   device: DeviceTransport, user: number, directory: string, signal?: AbortSignal,
 ): Promise<void> {
   if (typeof globalThis.navigator?.locks?.request !== "function") return;
-  const storage = primaryStorageForUser(user);
-  const relative = directory.slice(storage.length + 1);
-  if (!directory.startsWith(`${storage}/`) || normalizeStorageFolder(relative) !== relative) throw new Error("Invalid ROM recovery folder.");
-  const where = `is_pending=1 AND relative_path='${relative.replaceAll("'", "''")}/' AND _display_name GLOB 'emukase-upload-*.bin'`;
+  const relative = sharedStorageRelativeDirectory(directory, user);
+  const where = `is_pending=1 AND relative_path=${mediaStorePathLiteral(`${relative}/`)} AND _display_name GLOB 'emukase-upload-*.bin'`;
   const output = cleanQueryOutput(await contentCommand(device, user, [
     "query", "--projection", "_id:_data:_display_name", "--where", where,
   ], signal, FILES_URI));

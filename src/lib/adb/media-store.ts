@@ -1,4 +1,4 @@
-import { shellCommand } from "./transport";
+import { shellCommand, shellLiteral } from "./transport";
 import type { DeviceTransport } from "./transport";
 import { AndroidUserChangedError, androidUserShell, assertAndroidUser, primaryStorageForUser, userScopedDevice } from "./android-user";
 import { readAndroidSdk } from "./android-version";
@@ -10,6 +10,7 @@ import { normalizeStorageFolder } from "./workspace";
 import { readMediaStoreProviderEntries, MEDIA_STORE_PROVIDER_MIN_SDK } from "./media-store-provider-entries";
 import { openMediaStoreProviderFolders, type MediaStoreProviderFoldersSession } from "./media-store-provider-folders";
 import { createDirectFolders } from "./directories";
+import { validateDirectoryPath } from "./device-storage";
 
 const FILES_URI = "content://media/external/file";
 const DIRECTORY_FORMAT = 12289;
@@ -42,6 +43,12 @@ function sqlString(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
+/** Keep the real root visible to the shell guard and quote alias-like subpaths separately. */
+export function mediaStorePathLiteral(path: string): string {
+  const parts = path.split(/(?<=[\s\S]\/)(?=(?:sdcard|storage\/(?:self\/primary|emulated\/\d+)|data\/(?:data|user(?:_de)?\/\d+))(?=\/|[^\w]|$))/);
+  return parts.length === 1 ? sqlString(path) : `(${parts.map(sqlString).join("||")})`;
+}
+
 const contentCommandAvailability = new WeakMap<DeviceTransport, boolean>();
 
 /** Some firmware omits the content wrapper. Availability is device-wide and
@@ -63,11 +70,24 @@ export async function hasContentCommand(device: DeviceTransport, user: number, s
  * here, then let each operation verify its actual records or filesystem result. */
 export async function contentCommand(device: DeviceTransport, user: number, args: readonly string[], signal?: AbortSignal, uri = FILES_URI): Promise<string> {
   const marker = shellMarker("content");
-  const operation = args[0];
+  const [operation, ...options] = args;
   if (!operation) throw new Error("Missing MediaStore operation.");
-  const command = shellCommand("content", operation, "--user", String(user), "--uri", uri, ...args.slice(1));
-  const script = `${command} 2>&1\ncode=$?\nprintf '\\n%s:%s\\n' ${shellCommand(marker)} "$code"`;
-  const output = await androidUserShell(device, user, shellCommand("sh", "-c", script), signal);
+  const script = `content "$@" 2>&1\ncode=$?\nprintf '\\n%s:%s\\n' ${shellCommand(marker)} "$code"`;
+  const operands = options.map((argument, index) => {
+    const option = options[index - 1];
+    const relativePathBind = "relative_path:s:";
+    if (option === "--bind" && argument.startsWith(relativePathBind)) {
+      // The explicit --user selects the root. Keep each validated relative component literal.
+      const directory = argument.slice(relativePathBind.length).replace(/\/$/, "");
+      validateDirectoryPath(`${primaryStorageForUser(user)}/${directory}`);
+      return argument.split("/").map(shellLiteral).join("/");
+    }
+    // Keep real options visible to the profile guard, including a flag supplied in place of a value.
+    const literal = !argument.startsWith("--") && (option === "--where" || option === "--bind" || option === "--arg");
+    return literal ? shellLiteral(argument) : shellCommand(argument);
+  });
+  const command = [shellCommand("sh", "-c", script, "sh", operation, "--user", String(user), "--uri", uri), ...operands].join(" ");
+  const output = await androidUserShell(device, user, command, signal);
   checkAbort(signal);
   const frame = new RegExp(`\\n${marker}:(\\d+)\\r?\\n?$`).exec(output);
   if (!frame) throw new Error("Android did not confirm MediaStore command completion.");
@@ -233,8 +253,8 @@ export async function* queryMediaStorePreviewFiles(
     // Keep slash-prefixed aliases and literal "--user" in filenames separate
     // from shell options. SQLite concatenates the quoted pieces to the exact path.
     const term = path.split(/(?<=\/)|(?<=-)(?=-)/).map(sqlString).join("||");
-    // contentCommand quotes the SQL argument and then the enclosing shell script.
-    const length = encoder.encode(shellCommand(shellCommand(term))).length + 1;
+    // Budget each term using the single-quoted form of the combined argument.
+    const length = encoder.encode(shellCommand(term)).length + 1;
     if (length > 3000) continue;
     if (bytes + length > 3000) {
       yield await readBatch();
