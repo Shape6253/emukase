@@ -6,6 +6,13 @@ export interface FileTransferOptions {
   onProgress?: (transferredBytes: number) => void;
 }
 
+export interface ApkInstallOptions {
+  grantRuntimePermissions?: boolean;
+  signal?: AbortSignal;
+  /** Called when Android confirms installation, before post-install profile checks. */
+  onInstalled?: () => void;
+}
+
 /** No Bun or filesystem dependencies: the installer can also use a WebADB adapter. */
 export interface DeviceTransport {
   /** Foreground Android user pinned for this operation, when scoped. */
@@ -15,7 +22,7 @@ export interface DeviceTransport {
   shell(command: string): Promise<string>;
   push(data: FileData, remotePath: string, options?: FileTransferOptions): Promise<void>;
   writeContent(data: FileData, uri: string, user: number, options?: FileTransferOptions): Promise<void>;
-  install(apk: Apk, user?: number, installerPackageName?: string): Promise<void>;
+  install(apk: Apk, user?: number, installerPackageName?: string, options?: ApkInstallOptions): Promise<void>;
 }
 
 export function shellCommand(...args: string[]): string {

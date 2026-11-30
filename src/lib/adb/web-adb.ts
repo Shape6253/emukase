@@ -3,9 +3,9 @@
 import { Adb, AdbDaemonTransport, type AdbDaemonConnection, type AdbShellProtocolProcess, type AdbSync } from "@yume-chan/adb";
 import AdbWebCredentialStore from "@yume-chan/adb-credential-web";
 import { AdbDaemonWebUsbDevice, AdbDaemonWebUsbDeviceManager } from "@yume-chan/adb-daemon-webusb";
-import { PackageManager } from "@yume-chan/android-bin";
+import { CmdNoneProtocolService, PackageManager, type PackageManagerInstallOptions } from "@yume-chan/android-bin";
 import { ReadableStream } from "@yume-chan/stream-extra";
-import type { Apk, DeviceTransport, FileData, FileTransferOptions } from "./transport";
+import type { Apk, ApkInstallOptions, DeviceTransport, FileData, FileTransferOptions } from "./transport";
 import { selectedUserDevice } from "./user-connection";
 import { readAndroidUser, assertAndroidUser } from "./android-user";
 import { shellCommand } from "./transport";
@@ -63,8 +63,17 @@ export interface WebAdbBackend {
     connection: AdbDaemonConnection,
   ): Promise<{
     adb: WebAdbClient;
-    packageManager: Pick<PackageManager, "installStream">;
+    packageManager: WebAdbPackageInstaller;
   }>;
+}
+
+interface WebAdbPackageInstaller {
+  installStream(
+    size: number, stream: Parameters<PackageManager["installStream"]>[1],
+    options: Pick<PackageManagerInstallOptions, "skipExisting" | "grantRuntimePermissions" | "user">
+      & Partial<Pick<PackageManagerInstallOptions, "installerPackageName">>,
+    signal: AbortSignal,
+  ): Promise<void>;
 }
 
 const TIMEOUTS = { connect: 20_000, authenticate: 60_000, shell: 20_000, push: 90_000, install: 300_000, close: 5_000 };
@@ -84,7 +93,7 @@ const browserBackend: WebAdbBackend = {
     credentialStore ??= new AdbWebCredentialStore("Emukase");
     const daemon = await AdbDaemonTransport.authenticate({ serial: device.serial, connection, credentialStore, preserveConnection: true });
     const adb = new Adb(daemon);
-    return { adb, packageManager: new PackageManager(adb) };
+    return { adb, packageManager: createWebAdbPackageInstaller(adb) };
   },
 };
 
@@ -251,12 +260,22 @@ export async function connectWebAdbWith(
 
 function byteStream(data: FileData, options: FileTransferOptions = {}, onError?: (error: unknown) => void): ReadableStream<Uint8Array> {
   const size = data instanceof Uint8Array ? data.byteLength : data.size;
+  const { signal } = options;
   let offset = 0;
+  let onAbort: (() => void) | undefined;
+  const detach = (): void => { if (onAbort) signal?.removeEventListener("abort", onAbort); };
   return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (!signal) return;
+      onAbort = () => controller.error(signal.reason);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    },
     async pull(controller) {
       try {
-        options.signal?.throwIfAborted();
+        signal?.throwIfAborted();
         if (offset === size) {
+          detach();
           controller.close();
           return;
         }
@@ -264,16 +283,18 @@ function byteStream(data: FileData, options: FileTransferOptions = {}, onError?:
         const chunk = data instanceof Uint8Array
           ? data.subarray(offset, end)
           : new Uint8Array(await data.slice(offset, end).arrayBuffer());
-        options.signal?.throwIfAborted();
+        signal?.throwIfAborted();
         if (chunk.byteLength !== end - offset) throw new Error("The local file could not be read completely.");
         controller.enqueue(chunk);
         offset = end;
         options.onProgress?.(offset);
       } catch (error) {
+        detach();
         controller.error(error);
         onError?.(error);
       }
     },
+    cancel: detach,
   });
 }
 
@@ -297,6 +318,61 @@ async function readOutput(stream: ReadableStream<Uint8Array>, budget: { bytes: n
   }
 }
 
+/** Keep ownership of the SDK's APK process so cancellation can close its channel. */
+export function createWebAdbPackageInstaller(adb: Adb): WebAdbPackageInstaller {
+  const command = new CmdNoneProtocolService(adb, PackageManager.CommandName);
+  return {
+    async installStream(size, stream, options, signal) {
+      signal.throwIfAborted();
+      const path = command.isSupported ? undefined : `/data/local/tmp/emukase-apk-${crypto.randomUUID()}.apk`;
+      const args = [PackageManager.ServiceName, "install", "--user", String(options.user), options.skipExisting ? "-R" : "-r"];
+      if (options.grantRuntimePermissions) args.push("-g");
+      if (options.installerPackageName !== undefined) args.push("-i", options.installerPackageName);
+      try {
+        if (path) {
+          const sync = await adb.sync();
+          let closing: Promise<void> | undefined;
+          const close = (): Promise<void> => closing ??= Promise.resolve().then(() => sync.dispose());
+          const abort = (): void => { void close().catch(() => {}); };
+          signal.addEventListener("abort", abort, { once: true });
+          try {
+            signal.throwIfAborted();
+            await sync.write({ filename: path, file: stream });
+          } finally {
+            signal.removeEventListener("abort", abort);
+            await close();
+          }
+          args.push(path);
+        } else {
+          args.push("-S", String(size));
+        }
+        signal.throwIfAborted();
+        const process = await command.spawn(args);
+        let closing: Promise<void> | undefined;
+        const close = (): Promise<void> => closing ??= Promise.resolve().then(() => process.kill());
+        const abort = (): void => { void close().catch(() => {}); };
+        signal.addEventListener("abort", abort, { once: true });
+        try {
+          signal.throwIfAborted();
+          await Promise.all([
+            readOutput(process.output, { bytes: 0 }).then((output) => {
+              signal.throwIfAborted();
+              if (output.trim() !== "Success") throw new Error(output.trim() || "Android did not confirm APK installation.");
+            }),
+            path ? undefined : stream.pipeTo(process.stdin, { signal }),
+          ]);
+          signal.throwIfAborted();
+        } finally {
+          signal.removeEventListener("abort", abort);
+          await close().catch(() => {});
+        }
+      } finally {
+        if (path) await adb.rm(path, { force: true }).catch(() => {});
+      }
+    },
+  };
+}
+
 class WebAdbSession implements DeviceTransport {
   readonly disconnected: Promise<void>;
   private readonly stopped: Promise<never>;
@@ -307,7 +383,7 @@ class WebAdbSession implements DeviceTransport {
 
   constructor(
     private readonly adb: WebAdbClient,
-    private readonly packageManager: Pick<PackageManager, "installStream">,
+    private readonly packageManager: WebAdbPackageInstaller,
     private readonly release: () => Promise<void>,
     private readonly timeouts: Timeouts,
   ) {
@@ -476,26 +552,35 @@ class WebAdbSession implements DeviceTransport {
     await assertAndroidUser(this, user, options.signal);
   }
 
-  async install(apk: Apk, user?: number, installerPackageName?: string): Promise<void> {
+  async install(apk: Apk, user?: number, installerPackageName?: string, options?: ApkInstallOptions): Promise<void> {
     if (installerPackageName !== undefined && (typeof installerPackageName !== "string" || installerPackageName.length >= 255 ||
       !/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/.test(installerPackageName))) {
       throw new Error("Invalid Android installer package name.");
     }
-    const target = user ?? (await readAndroidUser(this));
-    await assertAndroidUser(this, target);
-    await this.run("APK installation", this.timeouts.install, async (signal) => {
-      signal.throwIfAborted();
-      // skipExisting:false emits -r. The SDK requires exact "Success" output.
-      // Keep -g mandatory: an OEM denial is a failure, never retry without permission grants.
-      const size = apk instanceof Uint8Array ? apk.byteLength : apk.size;
-      await this.packageManager.installStream(size, byteStream(apk), {
-        skipExisting: false,
-        grantRuntimePermissions: true,
-        user: target,
-        ...(installerPackageName === undefined ? {} : { installerPackageName }),
+    const callerSignal = options?.signal;
+    const target = user ?? await readAndroidUser(this, callerSignal);
+    await assertAndroidUser(this, target, callerSignal);
+    const readFailure = new AbortController();
+    try {
+      await this.run("APK installation", this.timeouts.install, async (operationSignal, activity) => {
+        const signal = AbortSignal.any([operationSignal, readFailure.signal, ...(callerSignal ? [callerSignal] : [])]);
+        signal.throwIfAborted();
+        const size = apk instanceof Uint8Array ? apk.byteLength : apk.size;
+        const stream = byteStream(apk, { signal, onProgress: activity }, (error) => readFailure.abort(error));
+        await this.packageManager.installStream(size, stream, {
+          skipExisting: false,
+          grantRuntimePermissions: options?.grantRuntimePermissions ?? true,
+          user: target,
+          ...(installerPackageName === undefined ? {} : { installerPackageName }),
+        }, signal);
+        options?.onInstalled?.();
       });
-    });
-    await assertAndroidUser(this, target);
+    } catch (error) {
+      callerSignal?.throwIfAborted();
+      readFailure.signal.throwIfAborted();
+      throw error;
+    }
+    await assertAndroidUser(this, target, callerSignal);
   }
 
   close(): Promise<void> {

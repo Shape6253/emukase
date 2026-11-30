@@ -202,11 +202,12 @@ export function userScopedDevice(device: DeviceTransport, user: number, signal?:
       await transport.push(data, path, { ...options, signal });
       await assertAndroidUser(transport, user, signal);
     },
-    async install(apk, expectedUser = user, installerPackageName) {
+    async install(apk, expectedUser = user, installerPackageName, options) {
       if (expectedUser !== user) throw new Error("APK installation targets another Android user.");
-      await assertAndroidUser(transport, user, scopedSignal);
-      await transport.install(apk, user, installerPackageName);
-      await assertAndroidUser(transport, user, scopedSignal);
+      const signal = scopedSignal && options?.signal ? AbortSignal.any([scopedSignal, options.signal]) : scopedSignal ?? options?.signal;
+      await assertAndroidUser(transport, user, signal);
+      await transport.install(apk, user, installerPackageName, signal ? { ...options, signal } : options);
+      await assertAndroidUser(transport, user, signal);
     },
     async writeContent(data, uri, expectedUser, options) {
       if (expectedUser !== user) throw new Error("Content transfer targets another Android user.");
