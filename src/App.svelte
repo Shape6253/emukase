@@ -4,6 +4,7 @@
   import EmulatorSetup from "./lib/EmulatorSetup.svelte";
   import LibraryPage from "./lib/LibraryPage.svelte";
   import DeviceFilesPage from "./lib/DeviceFilesPage.svelte";
+  import DeviceAppsPage from "./lib/DeviceAppsPage.svelte";
   import Wordmark from "./lib/Wordmark.svelte";
   import { DeviceState } from "./lib/device-state.svelte";
   import { LibrarySettings } from "./lib/library-settings.svelte";
@@ -81,6 +82,8 @@
   {/if}
   {#if router.route === "files"}
     <DeviceFilesPage {device} {settings} />
+  {:else if router.route === "apps"}
+    <DeviceAppsPage {device} />
   {/if}
 </main>
 

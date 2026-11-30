@@ -79,6 +79,22 @@
             <path d="M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"></path>
           </svg>
         </a>
+        <a
+          href={device.pending !== undefined || device.setupRunning ? undefined : "#/apps"}
+          aria-label="Installed apps"
+          title="Installed apps"
+          aria-current={route === "apps" ? "page" : undefined}
+          aria-disabled={device.pending !== undefined || device.setupRunning || undefined}
+          tabindex={device.pending !== undefined || device.setupRunning ? -1 : undefined}
+          class="inline-flex size-9 items-center justify-center rounded-ui border border-zinc-300 text-zinc-500 transition hover:bg-zinc-100 aria-disabled:opacity-50 aria-[current=page]:bg-zinc-100 aria-[current=page]:text-zinc-900 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:aria-[current=page]:bg-zinc-800 dark:aria-[current=page]:text-zinc-50"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4" aria-hidden="true">
+            <rect x="4" y="4" width="6" height="6" rx="1.5"></rect>
+            <rect x="14" y="4" width="6" height="6" rx="1.5"></rect>
+            <rect x="4" y="14" width="6" height="6" rx="1.5"></rect>
+            <rect x="14" y="14" width="6" height="6" rx="1.5"></rect>
+          </svg>
+        </a>
         <button
           type="button"
           id="library-settings-button"

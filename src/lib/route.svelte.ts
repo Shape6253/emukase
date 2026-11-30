@@ -1,4 +1,4 @@
-export type PageRoute = "setup" | "library" | "files";
+export type PageRoute = "setup" | "library" | "files" | "apps";
 
 function pageHash(route: PageRoute): string {
   return route === "setup" ? "#/" : `#/${route}`;
@@ -8,6 +8,7 @@ function pageHash(route: PageRoute): string {
 export function pageRouteFromHash(hash: string): PageRoute {
   if (hash === "#/library") return "library";
   if (hash === "#/files") return "files";
+  if (hash === "#/apps") return "apps";
   return "setup";
 }
 
