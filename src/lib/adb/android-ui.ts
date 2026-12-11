@@ -209,6 +209,24 @@ export function androidUiForegroundFromOutput(output: string, user: number): str
     }
     throw new Error("Android popup window ownership was not confirmed.");
   }
+  const titled = lines.length === 1 && !/\bu\d+\s+[\w.$]+\/[\w.$]+\}/.test(lines[0]?.[0] ?? "")
+    ? /^mCurrentFocus=Window\{([a-f\d]+)\s+u(\d+)\s+[^\r\n{}]+\}\s*$/.exec(lines[0]?.[0] ?? "") : undefined;
+  if (titled && Number(titled[2]) === user) {
+    // App dialogs may title their window instead of naming the activity.
+    // Accept only an application window in the focused activity's task.
+    const records = current.split(/(?=^\s*Window #\d+ Window\{)/m).filter((block) =>
+      new RegExp(`^\\s*Window #\\d+ Window\\{${titled[1]} u${user} `).test(block));
+    const block = records.length === 1 ? records[0] : undefined;
+    const owner = block ? /\bmOwnerUid=(\d+)\b[^\r\n]*\bpackage=([\w.]+)/.exec(block) : undefined;
+    const placement = block ? /\bmDisplayId=(\d+) rootTaskId=(\d+)\b/.exec(block) : undefined;
+    const apps = [...primary.matchAll(/\bmFocusedApp=ActivityRecord\{[a-f\d]+ u(\d+) ([\w.$]+\/[\w.$]+) t(\d+)\}/g)];
+    const activity = apps.length === 1 ? apps[0] : undefined;
+    if (owner?.[1] && owner[2] && activity?.[2] && placement?.[1] === "0" && placement[2] === activity[3] && Number(activity[1]) === user
+      && /\bty=APPLICATION\b/.test(block ?? "") && Math.floor(Number(owner[1]) / 100_000) === user && activity[2].split("/")[0] === owner[2]) {
+      return normalizeComponent(activity[2]);
+    }
+    throw new Error("Android dialog window ownership was not confirmed.");
+  }
   const focused = lines.map((line) => /\bu(\d+)\s+([\w.$]+\/[\w.$]+)/.exec(line[0]));
   if (focused.length !== 1 || focused.some((match) => !match || Number(match[1]) !== user)) {
     throw new Error("Android foreground window was not confirmed for this profile.");
