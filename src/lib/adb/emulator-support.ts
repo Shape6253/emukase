@@ -2,7 +2,7 @@ import { primaryStorageForUser, userScopedDevice } from "./android-user";
 import { readAndroidSdk } from "./android-version";
 import { validateArmsx2Inputs } from "./armsx2-inputs";
 import type { BiosSystemRun } from "./bios-systems";
-import { validateEdenInputs } from "./eden-inputs";
+import { validateSwitchInputs } from "./switch-inputs";
 import type { EmulatorConfigurationOptions } from "./emulator-configuration-types";
 import { validateMelonDsInputs } from "./melonds-inputs";
 import { uploadMediaStoreFile } from "./media-store-upload";
@@ -42,7 +42,7 @@ async function uploadSupport(device: DeviceTransport, user: number, platformId: 
       return { platformId, ...input, directory } as const;
     }
     case "switch": {
-      const inputs = await validateEdenInputs(files, options.signal);
+      const inputs = await validateSwitchInputs(files, options.signal);
       const directory = `${workspace.bios}/switch`;
       await upload(directory, inputs.map((input) => input.file));
       return { platformId, inputs, directory } as const;
@@ -99,7 +99,7 @@ export function prefetchEmulatorSupport(
   const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
   const queue = runs.flatMap((run) => {
     const groups = run.groups.filter((group) => group.files.length);
-    // Match Eden's combined import so setup can install firmware before title.keys.
+    // Match the combined Switch import so setup can install keys before firmware.
     return run.platformId === "switch" && groups.length
       ? [{ platformId: run.platformId, files: groups.flatMap((group) => group.files) }]
       : groups.map((group) => ({ platformId: run.platformId, files: group.files }));

@@ -147,10 +147,9 @@ export const LIBRARY_PLATFORMS: readonly LibraryPlatform[] = [
   platform("switch", "Nintendo Switch", "peanuts", [], [
     {
       id: "switch-keys", label: "Switch keys",
-      expected: "prod.keys (title.keys is optional)",
+      expected: "prod.keys",
       picker: {
-        accept: ".keys", multiple: true, filenames: ["prod.keys", "title.keys"], label: "Choose keys and install",
-        hint: "You can select prod.keys and title.keys together.",
+        accept: ".keys", multiple: false, filenames: ["prod.keys"], label: "Choose keys and install",
       },
       matches: (path) => basename(path) === "prod.keys",
     },

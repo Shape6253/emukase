@@ -1,10 +1,10 @@
 import { Unzip, UnzipInflate } from "fflate";
 
-export type EdenInputKind = "keys" | "firmware";
+export type SwitchInputKind = "keys" | "firmware";
 
-export interface EdenInput {
+export interface SwitchInput {
   file: File;
-  kind: EdenInputKind;
+  kind: SwitchInputKind;
   ncaCount?: number;
 }
 
@@ -68,7 +68,7 @@ async function validateKeys(file: File): Promise<void> {
     }
     names.add(name);
   }
-  if (!names.size || (file.name === "prod.keys" && ![...names].some((name) => /^master_key_[a-f\d]{2}$/.test(name)))) {
+  if (![...names].some((name) => /^master_key_[a-f\d]{2}$/.test(name))) {
     throw new Error("The selected keys file does not contain the expected Switch keys.");
   }
 }
@@ -121,10 +121,10 @@ async function validateFirmware(file: File, signal?: AbortSignal): Promise<numbe
   return count;
 }
 
-export async function validateEdenInputs(files: readonly File[], signal?: AbortSignal): Promise<readonly EdenInput[]> {
-  if (!files.length) throw new Error("Choose prod.keys, optional title.keys, or a firmware ZIP.");
+export async function validateSwitchInputs(files: readonly File[], signal?: AbortSignal): Promise<readonly SwitchInput[]> {
+  if (!files.length) throw new Error("Choose prod.keys or a firmware ZIP.");
   const names = new Set<string>();
-  const result: EdenInput[] = [];
+  const result: SwitchInput[] = [];
   for (const file of files) {
     signal?.throwIfAborted();
     if (!(file instanceof File) || !Number.isSafeInteger(file.size) || file.size <= 0 || names.has(file.name)
@@ -132,19 +132,17 @@ export async function validateEdenInputs(files: readonly File[], signal?: AbortS
       throw new Error("Choose nonempty files with unique, valid Android file names.");
     }
     names.add(file.name);
-    if (["prod.keys", "title.keys"].includes(file.name)) {
+    if (file.name === "prod.keys") {
       await validateKeys(file);
       result.push({ file, kind: "keys" });
     } else if (/\.zip$/i.test(file.name)) {
       if (result.some((input) => input.kind === "firmware")) throw new Error("Choose one firmware ZIP at a time.");
       result.push({ file, kind: "firmware", ncaCount: await validateFirmware(file, signal) });
     } else {
-      throw new Error("Eden accepts prod.keys, optional title.keys, and a firmware ZIP here. Add games under ROM files.");
+      throw new Error("Peanuts Native accepts prod.keys and a firmware ZIP here. Add games under ROM files.");
     }
   }
   signal?.throwIfAborted();
-  // Eden needs prod.keys to initialize keys and completed onboarding to add
-  // title.keys through its installer after the setup keys button is disabled.
-  const order = (input: EdenInput): number => input.file.name === "prod.keys" ? 0 : input.kind === "firmware" ? 1 : 2;
-  return result.sort((left, right) => order(left) - order(right));
+  // Peanuts Native reads the firmware with the keys it already holds.
+  return result.sort((left, right) => Number(left.kind === "firmware") - Number(right.kind === "firmware"));
 }

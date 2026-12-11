@@ -1,4 +1,4 @@
-import { configureEden, verifyEden, type EdenConfigurationResult } from "./eden";
+import { configurePeanuts, verifyPeanuts, type PeanutsConfigurationResult } from "./peanuts";
 import { configureMelonDs, configureMelonDsSets, verifyMelonDs, type MelonDsConfigurationResult } from "./melonds";
 import { configureArmsx2, verifyArmsx2, type Armsx2ConfigurationResult } from "./armsx2";
 import { configureVita3k, verifyVita3k, type Vita3kConfigurationResult } from "./vita3k";
@@ -15,7 +15,7 @@ export { cachedEmulatorConfiguration, forgetEmulatorConfiguration, rememberEmula
 
 export type { EmulatorConfigurationOptions } from "./emulator-configuration-types";
 export type EmulatorConfigurationResult =
-  EdenConfigurationResult | MelonDsConfigurationResult | Armsx2ConfigurationResult | Vita3kConfigurationResult
+  PeanutsConfigurationResult | MelonDsConfigurationResult | Armsx2ConfigurationResult | Vita3kConfigurationResult
   | GameFolderConfigurationResult;
 
 interface EmulatorConfigurationAdapter {
@@ -24,7 +24,7 @@ interface EmulatorConfigurationAdapter {
 }
 
 const adapters: Readonly<Record<string, EmulatorConfigurationAdapter>> = {
-  switch: { configure: configureEden, verify: verifyEden },
+  switch: { configure: configurePeanuts, verify: verifyPeanuts },
   nds: { configure: configureMelonDs, verify: verifyMelonDs },
   ps2: { configure: configureArmsx2, verify: verifyArmsx2 },
   psvita: { configure: configureVita3k, verify: verifyVita3k },
@@ -84,7 +84,7 @@ export async function configureEmulatorGroups(
   forgetEmulatorConfiguration(device, platformId);
   let result: EmulatorConfigurationResult | undefined;
   if (platformId === "nds") result = await configureMelonDsSets(device, groups, options);
-  else if (platformId === "switch" && groups.length) result = await configureEden(device, groups.flat(), options);
+  else if (platformId === "switch" && groups.length) result = await configurePeanuts(device, groups.flat(), options);
   else if (platformId === "psvita" && groups.length) result = await configureVita3k(device, groups.flat(), options);
   else for (const files of groups) {
     options.signal?.throwIfAborted();
