@@ -14,6 +14,7 @@ export const EMULATORS = {
   melonds: { name: "melonDS", packages: ["me.magnum.melonds"] },
   armsx2: { name: "ARMSX2", packages: ["com.armsx2"] },
   eden: { name: "Eden", packages: ["dev.eden.eden_emulator"] },
+  peanuts: { name: "Peanuts Native", packages: ["dev.nxnative.android.peanuts"] },
   vita3k: { name: "Vita3K", packages: ["org.vita3k.emulator"] },
 } as const satisfies Record<string, EmulatorSpec>;
 

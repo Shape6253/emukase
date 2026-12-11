@@ -144,7 +144,7 @@ export const LIBRARY_PLATFORMS: readonly LibraryPlatform[] = [
       complete: (files) => files.some((file) => file.bytes >= 4 * 1024 * 1024 && file.bytes <= 8 * 1024 * 1024),
     },
   ]),
-  platform("switch", "Nintendo Switch", "eden", [], [
+  platform("switch", "Nintendo Switch", "peanuts", [], [
     {
       id: "switch-keys", label: "Switch keys",
       expected: "prod.keys (title.keys is optional)",

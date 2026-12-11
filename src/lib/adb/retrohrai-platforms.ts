@@ -20,7 +20,8 @@ const ASSETS: Readonly<Record<string, string>> = {
   gbc: "NintendoGameBoyColor", gba: "NintendoGameBoyAdvance", megadrive: "SegaGenesis", mastersystem: "SegaMasterSystem",
   gamegear: "SegaGameGear", megacd: "SegaCD", sega32x: "Sega32X", pcengine: "PCEngine", pcenginecd: "TurboGrafxCD",
   psx: "SonyPlayStation", arcade: "ArcadeFinalBurnNeo", neogeo: "NeoGeo", psp: "PlayStationPortable", gc: "NintendoGameCube",
-  wii: "NintendoWii", n3ds: "Nintendo3DS", nds: "NintendoDS", ps2: "SonyPlayStation2", switch: "NintendoSwitch", psvita: "SonyPSVita",
+  wii: "NintendoWii", n3ds: "Nintendo3DS", nds: "NintendoDS", ps2: "SonyPlayStation2", psvita: "SonyPSVita",
+  // RetroHrai's NintendoSwitch template has no Peanuts Native player.
 };
 
 export function validateRetroHraiPlatformIds(platformIds: readonly string[] | undefined): void {

@@ -87,9 +87,15 @@ const TRACKED_APPS: readonly TrackedApp[] = [
     settings: { apkFilterRegEx: "^ARMSX2-v?\\d+(?:\\.\\d+){0,5}-legacy-armv8\\.0-sdk26\\.apk$" },
   },
   {
-    id: EMULATORS.eden.packages[0], name: EMULATORS.eden.name, author: "Eden Emulator Project",
-    url: "https://git.eden-emu.dev/eden-emu/eden", abis: ARM64_ABIS, source: "Codeberg",
-    settings: { apkFilterRegEx: "^Eden-Android-v?\\d+(?:\\.\\d+){0,5}-standard\\.apk$" },
+    id: EMULATORS.peanuts.packages[0], name: EMULATORS.peanuts.name, author: "igawa6",
+    url: "https://github.com/igawa6/peanuts-native", abis: ARM64_ABIS, minSdk: 31, source: "GitHub",
+    // Build-kit releases share the repository; tags are vX.Y.Z-N or hotfix vX.Y.Z.W.
+    settings: {
+      apkFilterRegEx: "^PeanutsNative-\\d+(?:\\.\\d+){2,3}\\.apk$",
+      filterReleaseTitlesByRegEx: "^Peanuts Native \\d",
+      versionExtractionRegEx: "^v?(\\d+(?:\\.\\d+){2,3})(?:-\\d+)?$",
+      matchGroupToUse: "$1",
+    },
   },
   {
     id: EMULATORS.vita3k.packages[0], name: EMULATORS.vita3k.name, author: "Vita3K",

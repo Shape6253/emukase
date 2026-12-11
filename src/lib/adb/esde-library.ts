@@ -19,7 +19,7 @@ export interface EsdeLibraryPlatform {
 
 const STANDALONE_TOKENS: Readonly<Record<string, string>> = {
   psp: "PPSSPP", gc: "DOLPHIN", wii: "DOLPHIN", n3ds: "AZAHAR", nds: "MELONDS",
-  ps2: "ARMSX2", switch: "EDEN", psvita: "VITA3K",
+  ps2: "ARMSX2", psvita: "VITA3K",
 };
 
 /** Select native commands by their emulator/core, using labels from the installed APK. */
@@ -35,8 +35,9 @@ export function planEsdeLibrary(
   const findRules = esdeXmlRoot(rules, "ruleList");
   const plans: EsdeLibraryPlatform[] = [];
   for (const platform of LIBRARY_PLATFORMS) {
-    // hakuX's frontend routing is not part of the automatic setup yet.
-    if (platform.id === "xbox") continue;
+    // hakuX's frontend routing is not part of the automatic setup yet, and
+    // ES-DE has no find rule for Peanuts Native.
+    if (platform.id === "xbox" || platform.id === "switch") continue;
     const emulatorPackage = platform.cores.length ? retroArchPackageName(retroarchAbi)
       : platform.emulatorPackages.find((entry) => packages.has(entry));
     if (!emulatorPackage || !packages.has(emulatorPackage)) continue;
