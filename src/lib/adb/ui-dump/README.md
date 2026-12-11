@@ -87,7 +87,7 @@ batches in the primary profile on Android 14 and otherwise uses it when
 Only explicit pre-mutation unsupported results allow a fallback. File listing
 still requires the content command.
 
-`MediaStoreUpload` batches support-upload metadata for Eden, Vita3K, melonDS
+`MediaStoreUpload` batches support-upload metadata for Peanuts Native, Vita3K, melonDS
 and ARMSX2 on Android 12 and later. `begin` records the original file identity and creates a
 pending row; the existing transport streams the file directly to that URI.
 `finish` checks the actual descriptor size and the original file's inode and
