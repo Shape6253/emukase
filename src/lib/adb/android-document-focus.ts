@@ -112,7 +112,9 @@ export async function focusAndroidDocument(
   // Uniqueness never overrides the highlighter's shortest-row safety limit.
   const prefix = await documentSearchPrefix(context, directory, name);
   if (!prefix) return "unavailable";
-  return await input("text", prefix) ? "searched" : "retry";
+  // Title search ignores case, but `input text` sends SHIFT for capitals and
+  // that key event restarts the search, so "RO" matches "RetroHrai" not "ROMs".
+  return await input("text", prefix.toLowerCase()) ? "searched" : "retry";
 }
 
 export async function stepAndroidDocumentFocus(

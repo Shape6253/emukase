@@ -421,7 +421,7 @@ async function selectDocument(
         focusSnapshot = undefined;
         const result = await focusAndroidDocument(context, picker, snapshot, name, observe,
           `${prefix}${directory.slice("primary:".length)}`, { token, directory }, scrollFirst);
-        triedFocus = result !== "retry" || scrollFirst && ++focusRetries >= 3 || !scrollFirst && !textFirst;
+        triedFocus = result !== "retry" || (scrollFirst || !textFirst) && ++focusRetries >= 3;
         readySnapshot = focusSnapshot;
         continue;
       }
