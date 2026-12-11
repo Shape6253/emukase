@@ -159,8 +159,8 @@ export const LIBRARY_PLATFORMS: readonly LibraryPlatform[] = [
       picker: {
         accept: ".zip", multiple: false, label: "Choose firmware and install",
       },
-      matches: (path) => /(?:^|\/)firmware\/(?:registered\/)?[^/]+\.nca$/i.test(path)
-        || /^switch\/(?:import_[a-f\d]+\/)?[^/]+\.zip$/i.test(path),
+      // Peanuts Native imports firmware from a ZIP, not from loose NCA folders.
+      matches: (path) => /^switch\/(?:import_[a-f\d]+\/)?[^/]+\.zip$/i.test(path),
     },
   ]),
   platform("psvita", "PlayStation Vita", "vita3k", [], [

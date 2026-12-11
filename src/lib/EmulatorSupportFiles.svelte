@@ -145,17 +145,16 @@
         {#each platform.requirements as requirement (requirement.id)}
           {@const entry = scan?.requirements.find((item) => item.requirement.id === requirement.id)}
           {@const supportStatus = supportRequirementStatus(requirement.id, entry?.present ?? false, configuration)}
-          {@const showHint = requirement.id !== "switch-keys" || (supportStatus !== "found" && supportStatus !== "configured")}
           <li class="rounded-ui border border-zinc-200 px-3 py-2 dark:border-zinc-800">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <span class="text-sm font-medium text-zinc-900 dark:text-zinc-50">{requirement.label}</span>
               <div class="flex shrink-0 items-center gap-2">
                 <span data-requirement={requirement.id} data-present={entry?.present} data-support-state={supportStatus} class="inline-flex items-center rounded-ui px-3 py-1 text-xs font-medium ring-1 ring-inset {supportStatus === "found" || supportStatus === "configured" ? foundBadge : supportStatus === "missing" ? missingBadge : unverifiedBadge}">{labels[supportStatus]}</span>
-                <EmulatorSupportControls {requirement} {showHint} disabled={controlsDisabled} highlight={supportStatus === "missing" || supportStatus === "unchecked" || supportStatus === "unverified"} onUpload={(files) => uploadSupport(requirement, files)} />
+                <EmulatorSupportControls {requirement} disabled={controlsDisabled} highlight={supportStatus === "missing" || supportStatus === "unchecked" || supportStatus === "unverified"} onUpload={(files) => uploadSupport(requirement, files)} />
               </div>
             </div>
             <p id="library-support-expected-{requirement.id}" class="mt-1 text-xs leading-5 text-zinc-500 dark:text-zinc-400">{requirement.expected}.</p>
-            {#if requirement.picker.hint && showHint}
+            {#if requirement.picker.hint}
               <p id="library-support-hint-{requirement.id}" class="mt-1 text-xs leading-5 text-zinc-600 dark:text-zinc-400">{requirement.picker.hint}</p>
             {/if}
             {#if entry?.present}
